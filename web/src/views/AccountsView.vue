@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onScopeDispose, ref, watch } from 'vue'
 import { request } from '../api'
-import { beijingDay, scheduleLabel, time, today } from '../format'
+import { scheduleLabel, time, today } from '../format'
 import type { Account, EnqueueResult, LoginInfo, Site, Template } from '../types'
 import AccountForm from '../components/AccountForm.vue'
 import Icon from '../components/Icon.vue'
@@ -11,6 +11,7 @@ const props = defineProps<{
   accounts: Account[]
   sites: Site[]
   templates: Template[]
+  day: string
   browserAvailable: boolean
 }>()
 const emit = defineEmits<{ notify: [string]; login: [LoginInfo] }>()
@@ -45,9 +46,9 @@ const accountIndex = computed(() => {
     )
     if (attention(account)) attentionCount++
   }
-  return { searchNames, existing, attentionCount, day: beijingDay() }
+  return { searchNames, existing, attentionCount }
 })
-const isToday = (value: string | null) => today(value, accountIndex.value.day)
+const isToday = (value: string | null) => today(value, props.day)
 const searchTerm = computed(() => search.value.toLowerCase())
 const filtered = computed(() =>
   props.accounts.filter((a) => {

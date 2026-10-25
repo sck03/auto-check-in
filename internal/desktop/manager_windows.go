@@ -131,7 +131,14 @@ func (m *Manager) Action(action string) error {
 	case "quit":
 		fn = m.quit
 	case "open_data":
-		fn = func() { _ = exec.Command("explorer.exe", m.dataDir).Start() }
+		fn = func() {
+			command := exec.Command("explorer.exe", m.dataDir)
+			if err := command.Start(); err != nil {
+				m.report(err)
+				return
+			}
+			_ = command.Process.Release()
+		}
 	case "run_all":
 		fn = func() {
 			if _, err := m.service.RunAccounts(m.ctx, nil, false); err != nil {
@@ -283,6 +290,7 @@ func (m *Manager) show() {
 	m.wg.Add(1)
 	go func() {
 		defer m.wg.Done()
+		defer cancel()
 		err := Run(ctx, m.baseURL, m.token, m.dataDir, m.browserPath, func(pid int) { m.mu.Lock(); m.windowPID = pid; m.mu.Unlock() })
 		intentional := ctx.Err() != nil
 		m.enqueue(func() {
@@ -292,7 +300,7 @@ func (m *Manager) show() {
 			m.windowCancel = nil
 			closeToTray := m.prefs.CloseToTray
 			m.mu.Unlock()
-			if err != nil && ctx.Err() == nil {
+			if err != nil && !intentional {
 				m.report(fmt.Errorf("窗口启动失败：%w", err))
 			}
 			if !intentional && !closeToTray {

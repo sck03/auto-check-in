@@ -323,6 +323,23 @@ test('已有 OAuth 账号的站点保留浏览器执行方式', async ({ page })
   expect(errors).toEqual([])
 })
 
+test('HTTP AgentRouter 新账号默认选择可用的登录方式', async ({ page }) => {
+  const site = (await api('/sites')).find((entry: any) => entry.id === 'agentrouter')
+  await api('/sites/' + site.id, 'PUT', { ...site, transport: 'http' })
+  await page.getByRole('button', { name: '刷新数据' }).click()
+  await page.getByRole('button', { name: '添加账号', exact: true }).click()
+  await page.getByLabel('所属站点').selectOption(site.id)
+  await expect(page.getByLabel('登录方式')).toHaveValue('password')
+  await expect(page.getByLabel('登录方式').locator('option[value="github"]')).toHaveCount(0)
+  await page.getByLabel('账号名称', { exact: true }).fill('HTTP AgentRouter 账号')
+  await page.getByLabel('用户名或邮箱').fill('agentrouter-fixture')
+  await page.getByLabel('密码', { exact: true }).fill('fixture-password')
+  await page.getByRole('button', { name: '保存账号', exact: true }).click()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  expect((await api('/accounts'))[0].auth.method).toBe('password')
+  expect(errors).toEqual([])
+})
+
 test('清除旧会话会清除 Token 和用户 ID，并保留登录密码', async ({ page }) => {
   const account = await seedAccount('清理会话', false)
   await api('/accounts/' + account.id, 'PUT', {
@@ -704,6 +721,37 @@ test('空闲降低轮询频率，运行中及时刷新，隐藏界面停止轮�
   await expect(page.getByText('所有任务状态已同步')).toBeVisible()
   await page.clock.runFor(29900)
   expect(count).toBe(1)
+  expect(errors).toEqual([])
+})
+
+test('跨北京时间零点且账号快照未变化时刷新今日统计和签到按钮', async ({ page }) => {
+  const account = await seedAccount('midnight-user')
+  const snapshot = {
+    ...account,
+    name: '跨日账号',
+    last_status: 'succeeded',
+    last_success_at: '2026-10-25T15:59:00Z',
+    last_run_at: '2026-10-25T15:59:00Z',
+  }
+  let unchanged = 0
+  await page.route('**/api/v1/accounts', async (route) => {
+    if (route.request().headers()['if-none-match'] === '"stable-midnight-fixture"') {
+      unchanged++
+      await route.fulfill({ status: 304, headers: { ETag: '"stable-midnight-fixture"' } })
+    } else {
+      await route.fulfill({ json: [snapshot], headers: { ETag: '"stable-midnight-fixture"' } })
+    }
+  })
+  await page.clock.install({ time: new Date('2026-10-25T15:59:40Z') })
+  await page.clock.pauseAt(new Date('2026-10-25T15:59:41Z'))
+  await page.reload()
+  const signIn = page.getByRole('button', { name: '签到 跨日账号', exact: true })
+  await expect(signIn).toBeDisabled()
+  await expect(page.locator('.stat-card .positive')).toHaveText('1')
+  await page.clock.runFor(30001)
+  await expect.poll(() => unchanged).toBe(1)
+  await expect(signIn).toBeEnabled()
+  await expect(page.locator('.stat-card .positive')).toHaveText('0')
   expect(errors).toEqual([])
 })
 

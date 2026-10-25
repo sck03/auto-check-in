@@ -124,12 +124,12 @@ func (s *Session) attachTab(info *target.Info) {
 	s.tabs[info.TargetID] = tab
 	s.tabMu.Unlock()
 	timer := time.AfterFunc(8*time.Second, cancel)
-	defer timer.Stop()
-	resumed := !s.nativeWindow
+	paused := s.nativeWindow && s.site.Adapter == "agentrouter"
+	resumed, attached := !paused, false
 	defer func() {
-		if !resumed && chromedp.FromContext(ctx).Target != nil {
-			// Release even when initialization fails; never leave a live page frozen.
-			_, _ = cdp.Call(s.ctx, chromedp.FromContext(ctx).Target, runtime.RunIfWaitingForDebugger, cdp.Empty{})
+		timer.Stop()
+		if !attached {
+			s.discardPendingTab(info.TargetID, tab, !resumed)
 		}
 	}()
 	err := chromedp.Do(ctx)
@@ -140,24 +140,55 @@ func (s *Session) attachTab(info *target.Info) {
 		_, err = cdp.Call(ctx, chromedp.FromContext(ctx).Target, emulation.SetUserAgentOverride, emulation.SetUserAgentOverrideParams{UserAgent: s.creds.UserAgent})
 	}
 	if err != nil {
-		s.removeTab(info.TargetID)
 		return
 	}
 	s.listenLoginResponses(ctx)
-	if s.nativeWindow {
+	if paused {
 		if _, err = cdp.Call(ctx, chromedp.FromContext(ctx).Target, runtime.RunIfWaitingForDebugger, cdp.Empty{}); err != nil {
-			s.removeTab(info.TargetID)
 			return
 		}
 		resumed = true
+	}
+	// The watchdog must be stopped before publishing this tab. If it has already
+	// fired, cancellation may still be detaching the target on another goroutine.
+	if !timer.Stop() {
+		cancel()
+		return
+	}
+	if ctx.Err() != nil {
+		return
 	}
 	s.tabMu.Lock()
 	if s.tabs[info.TargetID] == tab {
 		tab.ready = true
 		s.tabOrder = append(s.tabOrder, info.TargetID)
 		s.activeTab = info.TargetID
+		attached = true
 	}
 	s.tabMu.Unlock()
+}
+
+func (s *Session) discardPendingTab(id target.ID, tab *sessionTab, paused bool) {
+	if paused && s.ctx.Err() == nil {
+		resumed := false
+		if owner := chromedp.FromContext(tab.ctx); tab.ctx.Err() == nil && owner.Target != nil {
+			// Resume before cancellation detaches the CDP session and stops its
+			// response handler. A call through a detached target can never reply.
+			ctx, cancel := context.WithTimeout(s.ctx, time.Second)
+			_, err := cdp.Call(ctx, owner.Target, runtime.RunIfWaitingForDebugger, cdp.Empty{})
+			cancel()
+			resumed = err == nil
+		}
+		if !resumed {
+			// A timed-out initialization has already canceled the target handler.
+			// Close the new page through the still-live browser connection instead
+			// of leaving an OAuth window frozen or waiting on a detached session.
+			ctx, cancel := context.WithTimeout(s.ctx, time.Second)
+			_, _ = cdp.Call(ctx, chromedp.FromContext(s.ctx).Browser, target.CloseTarget, target.CloseTargetParams{TargetID: id})
+			cancel()
+		}
+	}
+	s.removeTab(id)
 }
 
 func (s *Session) removeTab(id target.ID) {

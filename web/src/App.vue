@@ -15,6 +15,7 @@ const workspace = useWorkspace()
 const { accounts, sites, settings, templates, meta, error, authorized, fetching, revision } =
   workspace
 const view = ref('accounts'),
+  currentDay = ref(beijingDay()),
   booting = ref(true),
   token = ref(''),
   signingIn = ref(false),
@@ -27,7 +28,7 @@ const nav = [
   { id: 'settings', label: '设置', icon: 'settings' },
 ]
 const stats = computed(() => {
-  const day = beijingDay()
+  const day = currentDay.value
   const siteIDs = new Set<string>()
   let completed = 0,
     attention = 0,
@@ -59,6 +60,7 @@ function scheduleRefresh() {
 }
 async function refresh(full: unknown = true) {
   clearTimeout(pollTimer)
+  currentDay.value = beijingDay()
   try {
     await workspace.refresh(typeof full === 'boolean' ? full : true)
   } catch {
@@ -257,6 +259,7 @@ onBeforeUnmount(() => {
           :accounts="accounts"
           :sites="sites"
           :templates="templates"
+          :day="currentDay"
           :browser-available="meta?.browser_available || false"
           @notify="notify"
           @login="browserInfo = $event"

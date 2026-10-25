@@ -13,6 +13,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/chromedp/cdproto/runtime"
 )
 
 func TestClosedSessionStopsPageAndPopupTraffic(t *testing.T) {
@@ -24,14 +26,19 @@ func TestClosedSessionStopsPageAndPopupTraffic(t *testing.T) {
 			if visible && os.Getenv("CHECKIN_NATIVE_BROWSER_TEST") != "1" {
 				t.Skip("native desktop login disabled")
 			}
-			var requests atomic.Int32
+			var requests, pageRequests, popupRequests atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == "/ping" {
 					requests.Add(1)
+					if r.URL.Query().Get("source") == "/popup" {
+						popupRequests.Add(1)
+					} else {
+						pageRequests.Add(1)
+					}
 					return
 				}
 				w.Header().Set("Content-Type", "text/html")
-				fmt.Fprint(w, `<button style="position:absolute;left:0;top:0;width:200px;height:100px" onclick="window.open('/popup','_blank')">Open</button><script>setInterval(()=>fetch('/ping'),40)</script>`)
+				fmt.Fprint(w, `<button onclick="globalThis.fixturePopup=window.open('/popup','_blank')">Open</button><script>setInterval(()=>fetch('/ping?source='+encodeURIComponent(location.pathname)),40)</script>`)
 			}))
 			defer server.Close()
 			factory := New(Config{Executable: os.Getenv("CHECKIN_BROWSER_PATH"), TempDir: t.TempDir(), IdleTimeout: time.Minute,
@@ -50,22 +57,21 @@ func TestClosedSessionStopsPageAndPopupTraffic(t *testing.T) {
 			if err := driver.run(ctx, cdpPoll("!!document.querySelector('button')", nil)); err != nil {
 				t.Fatal(err)
 			}
-			if err := session.Interact(ctx, port.Interaction{Type: "focus"}); err != nil {
+			// This fixture exercises teardown, independently of native window focus.
+			// Explicit activation permits its popup under ordinary browser policy.
+			yes, opened := true, false
+			if err := driver.run(ctx, cdpEvaluate("document.querySelector('button').click();!!globalThis.fixturePopup", &opened,
+				func(p *runtime.EvaluateParams) { p.UserGesture = &yes })); err != nil {
 				t.Fatal(err)
 			}
-			// Hidden native windows can suspend animation frames. Check the actual
-			// pointer target with a bounded read before delivering the real click.
-			if err := driver.pollPage(ctx, "document.elementFromPoint(80,40)===document.querySelector('button')", nil, 3*time.Second); err != nil {
-				t.Fatal(err)
-			}
-			if err := session.Interact(ctx, port.Interaction{Type: "click", X: 80, Y: 40}); err != nil {
-				t.Fatal(err)
+			if !opened {
+				t.Fatal("fixture popup was blocked despite explicit user activation")
 			}
 			deadline := time.Now().Add(5 * time.Second)
 			ready := false
 			for time.Now().Before(deadline) {
 				driver.tabMu.RLock()
-				ready = len(driver.tabOrder) >= 2 && requests.Load() >= 4
+				ready = len(driver.tabOrder) >= 2 && pageRequests.Load() >= 2 && popupRequests.Load() >= 2
 				driver.tabMu.RUnlock()
 				if ready {
 					break
@@ -76,7 +82,7 @@ func TestClosedSessionStopsPageAndPopupTraffic(t *testing.T) {
 				driver.tabMu.RLock()
 				tabs := len(driver.tabOrder)
 				driver.tabMu.RUnlock()
-				t.Fatalf("fixture page and popup did not start polling: tabs=%d requests=%d", tabs, requests.Load())
+				t.Fatalf("fixture page and popup did not start polling: tabs=%d page_requests=%d popup_requests=%d", tabs, pageRequests.Load(), popupRequests.Load())
 			}
 			session.Close()
 			if stats := factory.Stats(); stats.Active != 0 || stats.NativeWindows != 0 || stats.Running == visible {

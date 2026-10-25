@@ -223,3 +223,74 @@ func TestAgentRouterOAuthFreshLogin(t *testing.T) {
 		}
 	}
 }
+
+func TestOAuthWaitDoesNotPollSiteBehindPopup(t *testing.T) {
+	if os.Getenv("CHECKIN_BROWSER_TEST") != "1" {
+		t.Skip("set CHECKIN_BROWSER_TEST=1 for real Chromium integration")
+	}
+	oauth := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, "<title>Waiting for provider login</title>")
+	}))
+	defer oauth.Close()
+	var userInfoRequests atomic.Int32
+	siteServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/user/self":
+			userInfoRequests.Add(1)
+			w.WriteHeader(http.StatusUnauthorized)
+			fmt.Fprint(w, `{"success":false}`)
+		case "/api/oauth/linuxdo":
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"success":true,"data":{"id":7}}`)
+		case "/callback":
+			fmt.Fprint(w, `<script>fetch('/api/oauth/linuxdo').then(r=>r.json()).then(d=>localStorage.setItem('user',JSON.stringify(d.data)))</script>`)
+		default:
+			fmt.Fprintf(w, `<script>localStorage.setItem('status','{"linuxdo_client_id":"fixture"}')</script><button onclick="window.open('%s','_blank')">使用 LinuxDO 继续</button>`, oauth.URL)
+		}
+	}))
+	defer siteServer.Close()
+	factory := New(Config{Executable: os.Getenv("CHECKIN_BROWSER_PATH"), TempDir: t.TempDir(), NoSandbox: os.Getenv("CHECKIN_BROWSER_NO_SANDBOX") == "true"})
+	defer factory.Close()
+	template, _ := domain.TemplateByID("agentrouter")
+	site := template.Site
+	site.BaseURL = siteServer.URL
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	session, err := factory.Open(ctx, site, domain.Credentials{Method: "linuxdo"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	result := make(chan error, 1)
+	go func() {
+		response, err := session.Login(ctx)
+		if err == nil && transport.UserID(response.Body) != "7" {
+			err = fmt.Errorf("login response has no user identity")
+		}
+		result <- err
+	}()
+	driver := session.(*Session)
+	if err := driver.pollPage(ctx, "document.title==='Waiting for provider login'", nil, 5*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	before := userInfoRequests.Load()
+	select {
+	case <-time.After(1800 * time.Millisecond):
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	if userInfoRequests.Load() != before {
+		t.Fatal("waiting at identity provider kept polling user info in the original login tab")
+	}
+	if err := driver.run(ctx, cdpNavigateDOMReady(site.BaseURL+"/callback")); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-result:
+		if err != nil {
+			t.Fatalf("login did not continue after returning to the site: %v", err)
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+}

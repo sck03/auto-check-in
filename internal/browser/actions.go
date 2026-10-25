@@ -106,11 +106,11 @@ drained:
 					return port.Response{}, err
 				}
 			}
-			// Do not repeatedly fetch user info or collect diagnostics while the
-			// only page is still at an external identity provider.
+			// Inspect the active OAuth tab: the original login tab can remain at
+			// the site throughout authorization and is not evidence of a return.
 			var atSite bool
 			op, cancel := context.WithTimeout(ctx, 3*time.Second)
-			err := s.runSite(op, cdpEvaluate("location.origin==="+jsonJS(s.site.BaseURL), &atSite))
+			err := s.run(op, cdpEvaluate("location.origin==="+jsonJS(s.site.BaseURL), &atSite))
 			cancel()
 			if err != nil || !atSite {
 				continue

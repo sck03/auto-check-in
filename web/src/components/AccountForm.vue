@@ -10,13 +10,15 @@ const props = defineProps<{ account: Account | null; sites: Site[]; templates: T
 const emit = defineEmits<{ close: []; saved: [] }>()
 const selected = props.sites.find((s) => s.id === props.account?.site_id) || props.sites[0]
 const defaults = props.templates.find((t) => t.id === selected?.template_id) || props.templates[0]
+function defaultMethod(site?: Site): AuthMethod {
+  if (site?.adapter === 'agentrouter') return site.transport === 'browser' ? 'github' : 'password'
+  return 'cookie'
+}
 const form = reactive({
   name: props.account?.name || '',
   site_id: selected?.id || '',
   enabled: props.account?.enabled ?? true,
-  method:
-    props.account?.auth.method ||
-    ((selected?.adapter === 'agentrouter' ? 'github' : 'cookie') as AuthMethod),
+  method: props.account?.auth.method || defaultMethod(selected),
   username: props.account?.auth.username || '',
   api_user: props.account?.auth.api_user || '',
   password: '',
@@ -32,7 +34,7 @@ function changeSite() {
   const template = props.templates.find((t) => t.id === site.value?.template_id)
   if (template) form.schedule = { ...template.schedule }
   Object.assign(form, {
-    method: site.value?.adapter === 'agentrouter' ? 'github' : 'cookie',
+    method: defaultMethod(site.value),
     username: '',
     api_user: '',
     password: '',

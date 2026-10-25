@@ -123,3 +123,79 @@ func TestBrowserResponseAndStorageBudgets(t *testing.T) {
 		t.Fatal("oversized localStorage did not return actionable limit error", err)
 	}
 }
+
+func TestCanceledBrowserRequestAbortsFetch(t *testing.T) {
+	if os.Getenv("CHECKIN_BROWSER_TEST") != "1" {
+		t.Skip("real Chromium integration disabled")
+	}
+	factory := New(Config{Executable: os.Getenv("CHECKIN_BROWSER_PATH"), TempDir: t.TempDir(), NoSandbox: os.Getenv("CHECKIN_BROWSER_NO_SANDBOX") == "true"})
+	defer factory.Close()
+	for _, method := range []string{"GET", "POST"} {
+		for _, streaming := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/streaming=%v", method, streaming), func(t *testing.T) {
+				started, aborted := make(chan struct{}), make(chan struct{})
+				var requests atomic.Int32
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Path == "/hang" {
+						first := requests.Add(1) == 1
+						if streaming {
+							fmt.Fprint(w, "partial response")
+							w.(http.Flusher).Flush()
+						}
+						if first {
+							close(started)
+						}
+						<-r.Context().Done()
+						if first {
+							close(aborted)
+						}
+						return
+					}
+					fmt.Fprint(w, "<title>Request cancellation fixture</title>")
+				}))
+				defer server.Close()
+				site := domain.Templates()[2].Site
+				site.BaseURL = server.URL
+				ctx, stop := context.WithTimeout(context.Background(), 15*time.Second)
+				defer stop()
+				session, err := factory.Open(ctx, site, domain.Credentials{Method: "cookie"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer session.Close()
+				op, cancel := context.WithCancel(ctx)
+				defer cancel()
+				result := make(chan error, 1)
+				go func() { _, err := session.Request(op, method, "/hang", nil); result <- err }()
+				select {
+				case <-started:
+				case err := <-result:
+					t.Fatalf("request returned before cancellation: %v", err)
+				case <-ctx.Done():
+					t.Fatal("browser did not start request")
+				}
+				cancel()
+				select {
+				case err := <-result:
+					want := context.Canceled
+					if method == "POST" {
+						want = port.ErrUncertain
+					}
+					if !errors.Is(err, want) {
+						t.Fatalf("request lost its cancellation or uncertainty: %v", err)
+					}
+				case <-time.After(2 * time.Second):
+					t.Fatal("request did not return after cancellation")
+				}
+				select {
+				case <-aborted:
+				case <-time.After(2 * time.Second):
+					t.Fatal("canceled request left fetch running in the live browser")
+				}
+				if requests.Load() != 1 {
+					t.Fatal("canceled request was submitted more than once")
+				}
+			})
+		}
+	}
+}

@@ -62,6 +62,8 @@ HTTP 模式使用独立 Cookie jar，生产入口通过 `transport.NewFactory` �
 
 当前 chromedp 0.21 使用泛型动作与默认管道传输。项目在 `internal/browser/cdp.go` 集中处理动作调用、JSON 解码与操作取消。显式调试端口必须配套 `remote.WebSocket`，不要把测试连接配置复制为生产开放端口。
 
+请求生命周期集中在 `internal/browser/request.go` 与 `request.js`。替换驱动时，取消等待还必须终止页面中的 fetch 和流式读取，不能只让 Go 方法返回；取消可能已送达的 POST 仍是不确定结果。OAuth 流程判断“已回到本站”应检查当前授权页，不能因为保留的原始登录页仍在本站就反复查询接口。新页面暂停后需覆盖附加失败、超时和取消的释放路径，不通过网站专用逻辑管理浏览器进程。
+
 ## 调度与存储实现
 
 `Repository.Claim(ctx, domain.ClaimOptions)` 的 `ExcludedOrigins` 和 `ExcludedTransports` 表示当前不能执行的资源范围。替换仓库时须在领取事务中跳过它们，保持原任务 queued，并保证账号只有一个活跃操作。可选 `port.CapacitySource` 返回容量快照及变化广播；有稀缺资源的驱动还应报告 `LimitedTransports` 并实现 `port.TransportReserver.TryReserveTransport`。预留在领取前完成，选中的 `TransportReservation.Bind` 经 context 传给驱动消费；`Release` 必须幂等，覆盖未打开、失败、取消与正常关闭。未绑定的临时预留取得及归还不广播，避免多个空闲 worker 相互唤醒；已绑定任务的释放必须广播，即使驱动尚未打开。应用归还未用预留后重新检查可用性、订阅最新广播。执行器不负责同站点等待、数据库重试或界面刷新。
