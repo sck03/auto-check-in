@@ -1,22 +1,38 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
-import { base64, blob, downloadBackup, isDesktop, request } from '../api'
+import { ApiError, base64, blob, downloadBackup, isDesktop, request } from '../api'
 import type { Meta, Settings } from '../types'
 import Icon from '../components/Icon.vue'
 import DesktopSettings from '../components/DesktopSettings.vue'
 const props = defineProps<{ settings: Settings; meta: Meta; accountCount: number }>()
 const emit = defineEmits<{ notify: [string]; logout: [] }>()
 const form = ref({ ...props.settings }),
+  baseline = ref({ ...props.settings }),
   dirty = ref(false),
   busy = ref(false),
-  error = ref('')
+  error = ref(''),
+  conflict = ref(false)
 const password = ref(''),
   file = ref<File | null>(null),
   backupBusy = ref(false)
+const fileInput = ref<HTMLInputElement>()
+const editableKeys = [
+  'scheduler_enabled',
+  'concurrency',
+  'max_retries',
+  'retry_base_seconds',
+  'task_timeout_seconds',
+  'site_gap_seconds',
+  'retention_days',
+] as const
 watch(
   () => props.settings,
   (value) => {
-    if (!dirty.value) form.value = { ...value }
+    if (!dirty.value && !busy.value) {
+      form.value = { ...value }
+      baseline.value = { ...value }
+      conflict.value = false
+    }
   },
 )
 function toggleScheduler() {
@@ -29,13 +45,44 @@ async function save() {
   error.value = ''
   try {
     form.value = await request<Settings>('/settings', 'PUT', form.value)
+    baseline.value = { ...form.value }
     dirty.value = false
+    conflict.value = false
     emit('notify', '设置已保存')
+  } catch (e) {
+    conflict.value = e instanceof ApiError && e.status === 409
+    error.value = conflict.value
+      ? '设置已被其他操作更新。请重新载入最新设置，或保留本次编辑并重试。'
+      : (e as Error).message
+  } finally {
+    busy.value = false
+  }
+}
+async function resolveConflict(preserveEdits: boolean) {
+  if (busy.value) return
+  const edits = preserveEdits
+    ? Object.fromEntries(
+        editableKeys
+          .filter((key) => form.value[key] !== baseline.value[key])
+          .map((key) => [key, form.value[key]]),
+      )
+    : {}
+  busy.value = true
+  let loaded = false
+  try {
+    const latest = await request<Settings>('/settings')
+    baseline.value = { ...latest }
+    form.value = { ...latest, ...edits }
+    dirty.value = preserveEdits && Object.keys(edits).length > 0
+    conflict.value = false
+    error.value = ''
+    loaded = true
   } catch (e) {
     error.value = (e as Error).message
   } finally {
     busy.value = false
   }
+  if (loaded && preserveEdits && dirty.value) await save()
 }
 async function exportBackup() {
   backupBusy.value = true
@@ -61,6 +108,7 @@ async function restore() {
       archive: await base64(file.value),
     })
     file.value = null
+    if (fileInput.value) fileInput.value.value = ''
     password.value = ''
     emit('notify', '备份已恢复，自动计划处于暂停状态，请检查后启用')
   } catch (e) {
@@ -78,6 +126,16 @@ async function restore() {
     </div>
   </div>
   <div v-if="error" role="alert" class="notice error">{{ error }}</div>
+  <div v-if="conflict" class="notice info">
+    <div class="actions">
+      <button class="button secondary" :disabled="busy" @click="resolveConflict(false)">
+        重新载入设置
+      </button>
+      <button class="button primary" :disabled="busy" @click="resolveConflict(true)">
+        保留编辑并重试
+      </button>
+    </div>
+  </div>
   <div class="settings-layout">
     <form
       class="panel settings-card"
@@ -200,6 +258,7 @@ async function restore() {
         <div class="divider" />
         <label
           >恢复文件<input
+            ref="fileInput"
             type="file"
             accept=".backup,application/octet-stream,application/json"
             :disabled="accountCount > 0 || backupBusy"
@@ -208,8 +267,8 @@ async function restore() {
         <p class="field-help">
           {{
             accountCount
-              ? '为保护现有账号，恢复请使用没有账号的新数据目录。'
-              : '恢复后自动计划会暂停，检查配置后再启用。'
+              ? '为保护现有数据，恢复请使用新的空数据目录。'
+              : '恢复仅支持没有账号、历史记录和自定义或修改站点的新数据目录。恢复后请检查配置再启用计划。'
           }}
         </p>
         <button

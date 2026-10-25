@@ -2,7 +2,7 @@
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { ApiError, blob, request } from '../api'
 import { inputQueue, type BrowserInput } from '../inputQueue'
-import type { LoginInfo } from '../types'
+import type { LoginInfo, Meta } from '../types'
 import { time } from '../format'
 import Modal from './Modal.vue'
 import Icon from './Icon.vue'
@@ -98,6 +98,10 @@ async function input(event: BrowserInput) {
     return alive
   } catch (e) {
     if (alive) {
+      if (e instanceof ApiError && e.status === 404) {
+        expire()
+        return false
+      }
       inputFailed.value = true
       error.value = (e as Error).message + '；后续输入已停止，请核对网页并重新输入未送达的内容。'
     }
@@ -188,7 +192,10 @@ async function save() {
     })
     if (alive) emit('saved')
   } catch (e) {
-    if (alive) error.value = (e as Error).message
+    if (alive) {
+      if (e instanceof ApiError && e.status === 404) expire()
+      else error.value = (e as Error).message
+    }
   } finally {
     busy.value = false
   }
@@ -222,13 +229,21 @@ async function close() {
     emit('close')
   }
 }
-onMounted(() => {
+onMounted(async () => {
   document.addEventListener('visibilitychange', visibility)
-  expiryTimer = window.setTimeout(
-    expire,
-    Math.max(0, Date.parse(props.info.expires_at) - Date.now()),
-  )
   if (!props.info.native_window) void capture()
+  try {
+    const meta = await request<Meta>('/meta', 'GET', undefined, {
+      signal: lifetime.signal,
+      timeoutMs: 4000,
+    })
+    // Compare server timestamps: a remote client's wall clock may be incorrect.
+    const remaining = Date.parse(props.info.expires_at) - Date.parse(meta.server_time)
+    if (alive && Number.isFinite(remaining))
+      expiryTimer = window.setTimeout(expire, Math.max(0, remaining))
+  } catch {
+    // The service remains authoritative; screenshot/input/save return 404 on expiry.
+  }
 })
 onBeforeUnmount(() => {
   stop()

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"auto-check-in/internal/domain"
+	"auto-check-in/internal/port"
 	"auto-check-in/internal/provider"
 	"auto-check-in/internal/security"
 )
@@ -67,12 +68,12 @@ func verifyLoginSession(ctx context.Context, entry *loginSession) (domain.Creden
 func loginSnapshot(ctx context.Context, entry *loginSession) (domain.Credentials, error) {
 	c, err := entry.session.Snapshot(ctx)
 	if err != nil {
-		if errors.Is(err, domain.ErrSessionLimit) {
+		if errors.Is(err, domain.ErrSessionLimit) || errors.Is(err, port.ErrManualRequired) {
 			return c, err
 		}
 		return c, fmt.Errorf("无法读取浏览器会话，请重试")
 	}
-	if entry.expectedUser != "" && c.APIUser != "" && c.APIUser != entry.expectedUser {
+	if entry.expectedUser != "" && c.APIUser != entry.expectedUser {
 		return c, fmt.Errorf("登录身份与此账号不符，原会话未更新；如需更换账号，请编辑并明确清除旧会话")
 	}
 	return c, nil

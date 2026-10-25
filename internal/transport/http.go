@@ -167,15 +167,15 @@ func (s *HTTPSession) Request(ctx context.Context, method, path string, body any
 	if s.creds.Token != "" {
 		req.Header.Set("Authorization", "Bearer "+s.creds.Token)
 	}
-	var sent atomic.Bool
-	req = req.WithContext(httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{WroteRequest: func(info httptrace.WroteRequestInfo) {
-		if info.Err == nil {
-			sent.Store(true)
-		}
+	var mayHaveSent atomic.Bool
+	// Once a connection is handed to the request, writes and cancellation may
+	// race. A write error can follow a complete request received by the server.
+	req = req.WithContext(httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) {
+		mayHaveSent.Store(true)
 	}}))
 	resp, err := s.client.Do(req)
 	if err != nil {
-		if method != "GET" && sent.Load() {
+		if method != "GET" && mayHaveSent.Load() {
 			return out, port.ErrUncertain
 		}
 		return out, fmt.Errorf("连接站点失败：%w", err)

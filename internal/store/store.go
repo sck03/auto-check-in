@@ -209,6 +209,9 @@ func getSettings(ctx context.Context, q queryer) (domain.Settings, error) {
 	return settings, err
 }
 func (s *Store) SaveSettings(ctx context.Context, v domain.Settings) (domain.Settings, error) {
+	if err := v.Validate(); err != nil {
+		return v, err
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return v, err

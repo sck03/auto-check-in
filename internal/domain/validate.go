@@ -2,7 +2,6 @@ package domain
 
 import (
 	"fmt"
-	"net"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -18,14 +17,17 @@ func (s *Site) Validate(allowHTTP bool) error {
 		return fmt.Errorf("站点名称应为 1 至 120 个字节")
 	}
 	u, err := url.Parse(s.BaseURL)
-	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Path != "" || u.Opaque != "" {
+	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.Path != "" || u.Opaque != "" {
 		return fmt.Errorf("站点地址只能包含协议、主机和可选端口")
 	}
+	u.Scheme = strings.ToLower(u.Scheme)
 	if u.Scheme != "https" && !(allowHTTP && u.Scheme == "http") {
 		return fmt.Errorf("站点必须使用 HTTPS；本地测试可显式启用 HTTP")
 	}
-	u.Host = strings.ToLower(u.Host)
-	s.BaseURL = CanonicalOrigin(u.String())
+	if err = canonicalHost(u); err != nil {
+		return fmt.Errorf("站点主机或端口无效：%w", err)
+	}
+	s.BaseURL = u.String()
 	template, ok := TemplateByID(s.TemplateID)
 	if !ok || !template.Supports(s.Adapter) {
 		return fmt.Errorf("请选择有效的平台模板和签到方式")
@@ -68,23 +70,6 @@ func (s *Site) Validate(allowHTTP bool) error {
 		}
 	}
 	return nil
-}
-
-// CanonicalOrigin uses the same default-port representation as location.origin.
-// Callers validate the URL first; this function never changes a non-default port.
-func CanonicalOrigin(origin string) string {
-	u, err := url.Parse(origin)
-	if err != nil || u.Hostname() == "" {
-		return origin
-	}
-	u.Host = strings.ToLower(u.Host)
-	if u.Scheme == "https" && u.Port() == "443" || u.Scheme == "http" && u.Port() == "80" {
-		u.Host = u.Hostname()
-		if net.ParseIP(u.Host) != nil && strings.Contains(u.Host, ":") {
-			u.Host = "[" + u.Host + "]"
-		}
-	}
-	return u.String()
 }
 
 func ValidatePath(p string) error {

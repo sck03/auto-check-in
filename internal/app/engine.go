@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 )
@@ -23,6 +24,9 @@ type Engine struct {
 	pending      map[string]pendingResult
 	recoveryWake chan struct{}
 	saveFailures uint64
+	windowMu     sync.Mutex
+	windows      map[*executionWindow]struct{}
+	now          func() time.Time
 }
 
 func NewEngine(repo port.Repository, executor port.Executor) *Engine {
@@ -109,7 +113,7 @@ func (e *Engine) scheduleLoop(ctx context.Context) {
 		e.wakeMu.Lock()
 		wake := e.scheduleWake
 		e.wakeMu.Unlock()
-		now := time.Now().UTC()
+		now := e.currentTime().UTC()
 		settings, err := e.repo.Settings(ctx)
 		if err == nil {
 			if !now.Before(nextPrune) {
@@ -174,10 +178,10 @@ func (e *Engine) worker(ctx context.Context, index int) {
 		if source, ok := e.executor.(port.CapacitySource); ok {
 			capacity = source.Capacity()
 		}
-		run, origin, next, err := e.claim(ctx, settings, capacity.BlockedTransports...)
+		task, err := e.claim(ctx, settings, capacity)
 		if err != nil {
-			if run != nil {
-				e.finishResult(pendingResult{id: run.ID, result: domain.Result{Status: domain.Failed, Message: "读取任务配置失败，未访问站点", Evidence: "configuration_error", Retryable: true}, settings: settings, at: time.Now().UTC()})
+			if task.run != nil {
+				e.finishResult(pendingResult{id: task.run.ID, result: domain.Result{Status: domain.Failed, Message: "读取任务配置失败，未访问站点", Evidence: "configuration_error", Retryable: true}, settings: settings, at: time.Now().UTC()})
 				e.Notify()
 			}
 			if ctx.Err() == nil {
@@ -188,13 +192,24 @@ func (e *Engine) worker(ctx context.Context, index int) {
 			}
 			continue
 		}
-		if run == nil {
-			if !e.waitForWork(ctx, wake, next, capacity.Changed) {
+		if task.run == nil {
+			// Temporary reservations may have changed the broadcast. Subscribe
+			// after returning unused permits to avoid self-triggered idle loops.
+			if source, ok := e.executor.(port.CapacitySource); ok {
+				capacity = source.Capacity()
+				available := slices.ContainsFunc(task.blocked, func(transport string) bool {
+					return !slices.Contains(capacity.BlockedTransports, transport)
+				})
+				if available {
+					continue
+				}
+			}
+			if !e.waitForWork(ctx, wake, task.next, capacity.Changed) {
 				return
 			}
 			continue
 		}
-		e.execute(ctx, *run, settings, func() { e.releaseOrigin(origin, settings.SiteGapSeconds) })
+		e.executeClaim(ctx, task, settings)
 	}
 }
 func wait(ctx context.Context, d time.Duration) bool {
@@ -220,7 +235,7 @@ func (e *Engine) execute(ctx context.Context, run domain.Run, settings domain.Se
 			creds, err = e.repo.Credentials(ctx, a.ID)
 		}
 		if err == nil {
-			now := time.Now()
+			now := e.currentTime()
 			start, end := a.Schedule.Bounds(now)
 			if run.Trigger == "scheduled_retry" {
 				start, end = a.Schedule.RetryBounds(now)
@@ -234,13 +249,22 @@ func (e *Engine) execute(ctx context.Context, run domain.Run, settings domain.Se
 					deadline = end
 				}
 				taskCtx, cancel := context.WithDeadline(ctx, deadline)
+				stopWindow := func() {}
+				if automatic {
+					taskCtx, stopWindow = e.watchWindow(taskCtx, start, end)
+				}
 				result, updated = e.safeExecute(taskCtx, site, creds)
+				if errors.Is(context.Cause(taskCtx), errWindowChanged) && (result.Status == domain.Failed || result.Status == domain.Interrupted) {
+					result = domain.Result{Status: domain.Interrupted, Message: "系统时间变化或恢复后已超过自动执行窗口，请核对站点结果", Evidence: "window_changed", RetryAfterSeconds: result.RetryAfterSeconds}
+					updated = nil
+				}
+				stopWindow()
 				cancel()
 			}
 		}
 	}
 	if ctx.Err() != nil && result.Status == domain.Failed {
-		result = domain.Result{Status: domain.Interrupted, Message: "程序退出导致任务中断", Evidence: "shutdown"}
+		result = domain.Result{Status: domain.Interrupted, Message: "程序退出导致任务中断", Evidence: "shutdown", RetryAfterSeconds: result.RetryAfterSeconds}
 	}
 	if onExecuted != nil {
 		onExecuted()

@@ -56,6 +56,13 @@ func (f Factory) Capacity() port.Capacity {
 	return port.Capacity{}
 }
 
+func (f Factory) TryReserveTransport(transport string) (port.TransportReservation, bool) {
+	if source, ok := f.Browser.(port.TransportReserver); ok {
+		return source.TryReserveTransport(transport)
+	}
+	return nil, true
+}
+
 func (f Factory) Open(ctx context.Context, site domain.Site, c domain.Credentials) (port.Session, error) {
 	if site.Transport == "browser" {
 		if f.Browser == nil {

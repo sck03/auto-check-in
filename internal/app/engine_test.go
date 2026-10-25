@@ -160,3 +160,38 @@ func TestAutomaticExecutionDeadlineStopsAtWindowEnd(t *testing.T) {
 		})
 	}
 }
+
+type shutdownResultExecutor struct{ cancel context.CancelFunc }
+
+func (e shutdownResultExecutor) Execute(context.Context, domain.Site, domain.Credentials) (domain.Result, *domain.Credentials) {
+	e.cancel()
+	return domain.Result{Status: domain.Failed, RetryAfterSeconds: 3600}, nil
+}
+
+func TestShutdownRetainsKnownServerCooldown(t *testing.T) {
+	vault, _ := security.NewVault(bytes.Repeat([]byte{3}, 32))
+	repo, err := store.Open(filepath.Join(t.TempDir(), "shutdown.db"), vault)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repo.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	now := time.Now()
+	account := domain.Account{ID: "shutdown", SiteID: "anyrouter", Name: "shutdown", Enabled: true, Schedule: domain.DefaultSchedule()}
+	if _, err = repo.SaveAccount(ctx, account, domain.Credentials{Method: "cookie"}, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = repo.Enqueue(ctx, account.ID, "manual", now); err != nil {
+		t.Fatal(err)
+	}
+	run, err := repo.Claim(ctx, domain.ClaimOptions{AllowScheduled: true, Now: now})
+	if err != nil || run == nil {
+		t.Fatal(err)
+	}
+	NewEngine(repo, shutdownResultExecutor{cancel}).execute(ctx, *run, domain.DefaultSettings(), nil)
+	saved, err := repo.Account(context.Background(), account.ID)
+	if err != nil || saved.LastStatus != domain.Interrupted || saved.NextRunAt != nil || saved.RetryNotBefore == nil || saved.RetryNotBefore.Before(now.Add(time.Hour)) {
+		t.Fatalf("shutdown lost the known cooldown: %+v %v", saved, err)
+	}
+}

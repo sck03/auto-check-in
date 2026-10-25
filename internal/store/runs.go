@@ -30,6 +30,11 @@ func scanRun(row scanner) (domain.Run, error) {
 func getRun(ctx context.Context, q queryer, id string) (domain.Run, error) {
 	return scanRun(q.QueryRowContext(ctx, "SELECT "+runColumns+" FROM runs WHERE id=?", id))
 }
+
+func (s *Store) Run(ctx context.Context, id string) (domain.Run, error) {
+	return getRun(ctx, s.db, id)
+}
+
 func insertRun(ctx context.Context, tx *sql.Tx, r domain.Run) error {
 	_, err := tx.ExecContext(ctx, `INSERT INTO runs(id,account_id,account_name,site_name,action,trigger,status,attempt,created_at,started_at,finished_at,result) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
 		r.ID, r.AccountID, r.AccountName, r.SiteName, r.Action, r.Trigger, r.Status, r.Attempt, millis(r.CreatedAt), ptrMillis(r.StartedAt), ptrMillis(r.FinishedAt), jsonText(r.Result))
@@ -174,11 +179,11 @@ ORDER BY created_at,id LIMIT 1`, args...))
 			}
 			continue
 		}
+		attempts, err := dailyAttempts(ctx, tx, a.ID, now)
+		if err != nil {
+			return nil, err
+		}
 		if pending.Trigger == "scheduled" || pending.Trigger == "scheduled_retry" {
-			attempts, e := dailyAttempts(ctx, tx, a.ID, now)
-			if e != nil {
-				return nil, e
-			}
 			allowed := attempts == 0 && a.Schedule.WithinWindow(now) && !a.Schedule.ScheduledTime(now, a.ID).After(now)
 			if pending.Trigger == "scheduled_retry" {
 				settings, e := getSettings(ctx, tx)
@@ -199,7 +204,10 @@ ORDER BY created_at,id LIMIT 1`, args...))
 				continue
 			}
 		}
-		if _, err = tx.ExecContext(ctx, "UPDATE runs SET status='running',started_at=? WHERE id=? AND status='queued'", millis(now), pending.ID); err != nil {
+		// Queueing may precede a Beijing day boundary. Count attempts when the
+		// task actually starts, so yesterday's manual retries do not spend today's budget.
+		pending.Attempt = attempts + 1
+		if _, err = tx.ExecContext(ctx, "UPDATE runs SET status='running',started_at=?,attempt=? WHERE id=? AND status='queued'", millis(now), pending.Attempt, pending.ID); err != nil {
 			return nil, err
 		}
 		if err = commit(); err != nil {
@@ -276,8 +284,17 @@ func (s *Store) CancelQueued(ctx context.Context, id string, now time.Time) erro
 	if _, err = tx.ExecContext(ctx, "UPDATE runs SET status='cancelled',finished_at=?,result=? WHERE id=?", millis(now), jsonText(result), id); err != nil {
 		return err
 	}
-	if err = scheduleNext(ctx, tx, a, now, true); err != nil {
-		return err
+	// Cancelling a manual queue entry must preserve a future automatic plan or
+	// an account paused for review. Only an already-due plan needs moving to
+	// prevent the scheduler from immediately recreating the cancelled task.
+	if a.NextRunAt != nil && !a.NextRunAt.After(now) {
+		attempts, e := dailyAttempts(ctx, tx, a.ID, now)
+		if e != nil {
+			return e
+		}
+		if err = scheduleNext(ctx, tx, a, now, attempts > 0); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }

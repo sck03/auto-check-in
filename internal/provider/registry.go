@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"time"
 )
 
@@ -15,20 +16,24 @@ type Adapter struct {
 }
 type Registry map[string]Adapter
 
+var defaultRegistry = Registry{
+	"newapi":      {CheckIn: apiCheckIn},
+	"anyrouter":   {CheckIn: visitCheckIn},
+	"x666":        {CheckIn: mintCheckIn},
+	"agentrouter": {RequiresFreshLogin: true, CheckIn: loginCheckIn},
+	"browser":     {CheckIn: pageCheckIn},
+}
+
 // Registries are assembled before workers start and are immutable thereafter.
-func DefaultRegistry() Registry {
-	api := Adapter{CheckIn: apiCheckIn}
-	return Registry{
-		"newapi":    api,
-		"anyrouter": {CheckIn: visitCheckIn},
-		"x666":      {CheckIn: mintCheckIn},
-		"agentrouter": {RequiresFreshLogin: true, CheckIn: func(_ context.Context, _ port.Session, _ domain.Site, login port.Response) (domain.Result, error) {
-			return Normalize("agentrouter", login), nil
-		}},
-		"browser": {CheckIn: func(ctx context.Context, session port.Session, _ domain.Site, _ port.Response) (domain.Result, error) {
-			return session.PageCheckIn(ctx)
-		}},
-	}
+// Customization receives a copy so it cannot alter another runner's defaults.
+func DefaultRegistry() Registry { return maps.Clone(defaultRegistry) }
+
+func loginCheckIn(_ context.Context, _ port.Session, _ domain.Site, login port.Response) (domain.Result, error) {
+	return Normalize("agentrouter", login), nil
+}
+
+func pageCheckIn(ctx context.Context, session port.Session, _ domain.Site, _ port.Response) (domain.Result, error) {
+	return session.PageCheckIn(ctx)
 }
 
 func visitCheckIn(ctx context.Context, session port.Session, site domain.Site, _ port.Response) (domain.Result, error) {

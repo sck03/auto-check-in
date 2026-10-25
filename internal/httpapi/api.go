@@ -36,6 +36,10 @@ type API struct {
 	mux       *http.ServeMux
 }
 
+// Archive bytes are base64 encoded in JSON. Leave room for the largest escaped
+// password and JSON fields while keeping the decoded archive's own limit.
+const maxRestoreRequestBytes = (domain.MaxBackupArchiveBytes+2)/3*4 + (16 << 10)
+
 func New(service *app.Service, token string, assets fs.FS, config Config) http.Handler {
 	a := &API{service: service, tokenHash: sha256.Sum256([]byte(token)), assets: assets, config: config, mux: http.NewServeMux()}
 	a.routes()
@@ -276,6 +280,14 @@ func (a *API) routes() {
 		}
 		respond(w, 200, result)
 	})
+	m.HandleFunc("GET /api/v1/runs/{id}", func(w http.ResponseWriter, r *http.Request) {
+		run, err := s.Repo.Run(r.Context(), r.PathValue("id"))
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		respond(w, 200, run)
+	})
 	m.HandleFunc("DELETE /api/v1/runs/{id}", func(w http.ResponseWriter, r *http.Request) {
 		if e := s.Repo.CancelQueued(r.Context(), r.PathValue("id"), time.Now().UTC()); e != nil {
 			fail(w, e)
@@ -355,7 +367,7 @@ func (a *API) routes() {
 			Password string `json:"password"`
 			Archive  []byte `json:"archive"`
 		}
-		if !readJSON(w, r, &body, 64<<20) {
+		if !readJSON(w, r, &body, maxRestoreRequestBytes) {
 			return
 		}
 		if e := s.Restore(r.Context(), body.Archive, body.Password); e != nil {

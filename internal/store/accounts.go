@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -106,6 +108,13 @@ func identity(c domain.Credentials) string {
 func (s *Store) sealCredentials(c domain.Credentials, id string) ([]byte, error) {
 	return s.vault.Seal([]byte(jsonText(c)), "account:"+id)
 }
+
+func sameCredentials(a, b domain.Credentials) bool {
+	return a.Method == b.Method && a.Username == b.Username && a.Password == b.Password &&
+		a.CookieHeader == b.CookieHeader && a.APIUser == b.APIUser && a.Token == b.Token && a.UserAgent == b.UserAgent &&
+		slices.Equal(a.Cookies, b.Cookies) && maps.EqualFunc(a.Storage, b.Storage, maps.Equal[map[string]string, map[string]string])
+}
+
 func (s *Store) updateCredentials(ctx context.Context, tx *sql.Tx, id string, c domain.Credentials, now time.Time) error {
 	old, err := getAccount(ctx, tx, id)
 	if err != nil {
@@ -138,10 +147,6 @@ func (s *Store) SaveAccount(ctx context.Context, a domain.Account, c domain.Cred
 		return a, err
 	}
 	old, err := getAccount(ctx, tx, a.ID)
-	sealed, sealErr := s.sealCredentials(c, a.ID)
-	if sealErr != nil {
-		return a, sealErr
-	}
 	next := a.Schedule.Next(now, a.ID, false)
 	if errors.Is(err, domain.ErrNotFound) {
 		if a.Version != 0 {
@@ -153,6 +158,10 @@ func (s *Store) SaveAccount(ctx context.Context, a domain.Account, c domain.Cred
 		}
 		if err = domain.ValidateBackupCounts(0, count+1, 0); err != nil {
 			return a, err
+		}
+		sealed, e := s.sealCredentials(c, a.ID)
+		if e != nil {
+			return a, e
 		}
 		_, err = tx.ExecContext(ctx, `INSERT INTO accounts(id,site_id,name,enabled,schedule,auth,secret,identity,version,created_at,updated_at,next_run_at)
 VALUES(?,?,?,?,?,?,?,?,1,?,?,?)`, a.ID, a.SiteID, a.Name, a.Enabled, jsonText(a.Schedule), jsonText(c.Summary()), sealed, identity(c), millis(now), millis(now), millis(next))
@@ -167,7 +176,7 @@ VALUES(?,?,?,?,?,?,?,?,1,?,?,?)`, a.ID, a.SiteID, a.Name, a.Enabled, jsonText(a.
 		if e != nil {
 			return a, e
 		}
-		credentialsChanged := jsonText(oldCredentials) != jsonText(c)
+		credentialsChanged := !sameCredentials(oldCredentials, c)
 		nextMillis := ptrMillis(old.NextRunAt)
 		if old.Schedule != a.Schedule || credentialsChanged {
 			attempts, e := dailyAttempts(ctx, tx, a.ID, now)
@@ -188,8 +197,17 @@ VALUES(?,?,?,?,?,?,?,?,1,?,?,?)`, a.ID, a.SiteID, a.Name, a.Enabled, jsonText(a.
 			a.RetryNotBefore = old.RetryNotBefore
 			nextMillis = millis(a.RespectCooldown(time.UnixMilli(nextMillis)))
 		}
-		_, err = tx.ExecContext(ctx, `UPDATE accounts SET name=?,enabled=?,schedule=?,auth=?,secret=?,identity=?,version=version+1,updated_at=?,next_run_at=?,last_status=?,last_message=? WHERE id=?`,
-			a.Name, a.Enabled, jsonText(a.Schedule), jsonText(c.Summary()), sealed, identity(c), millis(now), nextMillis, status, message, a.ID)
+		if credentialsChanged {
+			sealed, e := s.sealCredentials(c, a.ID)
+			if e != nil {
+				return a, e
+			}
+			_, err = tx.ExecContext(ctx, `UPDATE accounts SET name=?,enabled=?,schedule=?,auth=?,secret=?,identity=?,version=version+1,updated_at=?,next_run_at=?,last_status=?,last_message=? WHERE id=?`,
+				a.Name, a.Enabled, jsonText(a.Schedule), jsonText(c.Summary()), sealed, identity(c), millis(now), nextMillis, status, message, a.ID)
+		} else {
+			_, err = tx.ExecContext(ctx, `UPDATE accounts SET name=?,enabled=?,schedule=?,version=version+1,updated_at=?,next_run_at=?,last_status=?,last_message=? WHERE id=?`,
+				a.Name, a.Enabled, jsonText(a.Schedule), millis(now), nextMillis, status, message, a.ID)
+		}
 	}
 	if err != nil {
 		return a, mapError(err)

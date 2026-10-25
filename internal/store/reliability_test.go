@@ -105,3 +105,46 @@ func TestClaimSkipsAllSitesSharingAReservedOrigin(t *testing.T) {
 		t.Fatalf("waiting work was consumed: %+v %v", page, err)
 	}
 }
+
+func TestLegacyBrowserOriginsKeepTheirStoredSessionAfterReopen(t *testing.T) {
+	for _, origin := range []struct{ old, canonical string }{
+		{"https://例子.测试:00443", "https://xn--fsqu00a.xn--0zwm56d"},
+		{"https://127.1:00443", "https://127.0.0.1"},
+	} {
+		t.Run(origin.old, func(t *testing.T) {
+			s, path, vault := testStore(t)
+			ctx := context.Background()
+			site, err := s.Site(ctx, "anyrouter")
+			if err != nil {
+				t.Fatal(err)
+			}
+			site.BaseURL = origin.old
+			if _, err = s.db.Exec("UPDATE sites SET config=? WHERE id=?", jsonText(site), site.ID); err != nil {
+				t.Fatal(err)
+			}
+			c := domain.Credentials{Method: "cookie", Storage: map[string]map[string]string{
+				origin.old:       {"session": "legacy"},
+				origin.canonical: {"session": "canonical"},
+			}}
+			if _, err = s.SaveAccount(ctx, domain.Account{ID: "legacy", SiteID: site.ID, Name: "legacy", Schedule: domain.DefaultSchedule()}, c, testNow); err != nil {
+				t.Fatal(err)
+			}
+			if err = s.Close(); err != nil {
+				t.Fatal(err)
+			}
+			reopened, err := Open(path, vault)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer reopened.Close()
+			site, err = reopened.Site(ctx, site.ID)
+			if err != nil || site.BaseURL != origin.canonical {
+				t.Fatal("stored site origin was not normalized", site.BaseURL, err)
+			}
+			c, err = reopened.Credentials(ctx, "legacy")
+			if err != nil || len(c.Storage) != 1 || c.Storage[origin.canonical]["session"] != "canonical" {
+				t.Fatal("normalization discarded the canonical session", c.Storage, err)
+			}
+		})
+	}
+}

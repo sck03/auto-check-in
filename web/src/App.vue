@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { initializeConnection, onWorkspaceMutation, request, setToken } from './api'
 import { useWorkspace } from './composables/useWorkspace'
-import { time, today } from './format'
+import { beijingDay, time, today } from './format'
 import type { LoginInfo } from './types'
 import Icon from './components/Icon.vue'
 import BrowserDialog from './components/BrowserDialog.vue'
@@ -26,23 +26,23 @@ const nav = [
   { id: 'runs', label: '执行记录', icon: 'clock' },
   { id: 'settings', label: '设置', icon: 'settings' },
 ]
-const completed = computed(() => accounts.value.filter((a) => today(a.last_success_at)).length)
-const attention = computed(
-  () =>
-    accounts.value.filter((a) =>
-      ['needs_attention', 'unverified', 'interrupted'].includes(a.last_status),
-    ).length,
-)
-const activeCount = computed(() => accounts.value.filter((a) => a.active_run_id).length)
-const siteCount = computed(() => new Set(accounts.value.map((a) => a.site_id)).size)
-const next = computed(() => {
-  let earliest: string | undefined
+const stats = computed(() => {
+  const day = beijingDay()
+  const siteIDs = new Set<string>()
+  let completed = 0,
+    attention = 0,
+    active = 0,
+    next: string | undefined
   for (const account of accounts.value) {
-    if (account.enabled && account.next_run_at && (!earliest || account.next_run_at < earliest)) {
-      earliest = account.next_run_at
+    siteIDs.add(account.site_id)
+    if (today(account.last_success_at, day)) completed++
+    if (['needs_attention', 'unverified', 'interrupted'].includes(account.last_status)) attention++
+    if (account.active_run_id) active++
+    if (account.enabled && account.next_run_at && (!next || account.next_run_at < next)) {
+      next = account.next_run_at
     }
   }
-  return earliest
+  return { completed, attention, active, siteCount: siteIDs.size, next }
 })
 let pollTimer = 0,
   toastTimer = 0
@@ -54,7 +54,7 @@ function scheduleRefresh() {
     return
   pollTimer = window.setTimeout(
     () => void refresh(false),
-    activeCount.value && !error.value ? 5000 : 30000,
+    stats.value.active && !error.value ? 5000 : 30000,
   )
 }
 async function refresh(full: unknown = true) {
@@ -69,6 +69,7 @@ async function refresh(full: unknown = true) {
 }
 async function signIn() {
   signingIn.value = true
+  workspace.reset()
   setToken(token.value)
   await refresh()
   signingIn.value = false
@@ -218,12 +219,12 @@ onBeforeUnmount(() => {
                 <strong>{{ accounts.length }}</strong
                 ><small>个</small><Icon name="grid" />
               </div>
-              <p>分布在 {{ siteCount }} 个站点</p>
+              <p>分布在 {{ stats.siteCount }} 个站点</p>
             </div>
             <div class="stat-card">
               <span>今日已完成</span>
               <div>
-                <strong class="positive">{{ completed }}</strong
+                <strong class="positive">{{ stats.completed }}</strong
                 ><small>/ {{ accounts.length }}</small
                 ><Icon name="check" />
               </div>
@@ -232,16 +233,18 @@ onBeforeUnmount(() => {
             <button class="stat-card stat-action" @click="view = 'accounts'">
               <span>需要人工处理</span>
               <div>
-                <strong :class="{ 'warning-text': attention > 0 }">{{ attention }}</strong
+                <strong :class="{ 'warning-text': stats.attention > 0 }">{{
+                  stats.attention
+                }}</strong
                 ><small>个</small><Icon name="info" />
               </div>
-              <p>{{ attention ? '请检查登录或确认结果' : '当前没有待处理异常' }}</p>
+              <p>{{ stats.attention ? '请检查登录或确认结果' : '当前没有待处理异常' }}</p>
             </button>
             <div class="stat-card">
               <span>最近一次计划</span>
               <div>
                 <strong class="next-time">{{
-                  settings?.scheduler_enabled ? time(next) : '已暂停'
+                  settings?.scheduler_enabled ? time(stats.next) : '已暂停'
                 }}</strong
                 ><Icon name="clock" />
               </div>
@@ -276,7 +279,7 @@ onBeforeUnmount(() => {
         />
         <footer class="workspace-footer">
           <span>登录会话与执行结果保存在当前实例</span
-          ><span>{{ activeCount ? activeCount + ' 个任务进行中' : '所有任务状态已同步' }}</span>
+          ><span>{{ stats.active ? stats.active + ' 个任务进行中' : '所有任务状态已同步' }}</span>
         </footer>
       </main>
     </div>

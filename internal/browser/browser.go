@@ -111,6 +111,7 @@ type Session struct {
 	nativeWindow   bool
 	site           domain.Site
 	creds          domain.Credentials
+	expectedUser   string
 	browserToken   bool
 	pagePrepared   bool
 	loginResponses chan port.Response
@@ -130,16 +131,17 @@ func (f *Factory) open(ctx context.Context, site domain.Site, c domain.Credentia
 	if !f.Available() {
 		return nil, port.ErrBrowserUnavailable
 	}
-	if err := f.reserveSlot(ctx, interactive); err != nil {
+	releaseSlot, err := f.reserveSessionSlot(ctx, interactive)
+	if err != nil {
 		return nil, err
 	}
 	// AgentRouter's identity providers may challenge headless sessions even with
 	// valid saved cookies. On desktop use the same ordinary isolated window as
 	// manual login, then close it as soon as the run finishes.
 	visible := f.config.InteractiveVisible && (interactive || site.Adapter == "agentrouter" && (c.Method == "github" || c.Method == "linuxdo"))
-	s, err := f.allocateSession(ctx, site, c, visible)
+	s, err := f.allocateSession(ctx, site, c, visible, releaseSlot)
 	if err != nil {
-		f.releaseSlot()
+		releaseSlot()
 		return nil, err
 	}
 	initTimer := time.AfterFunc(30*time.Second, s.cancel)
@@ -430,18 +432,30 @@ func (s *Session) refreshUserID(ctx context.Context) error {
 		}
 		return err
 	}
-	var id string
-	expr := "(()=>{if(location.origin!==" + jsonJS(s.site.BaseURL) + ")return '';try{const u=JSON.parse(localStorage.getItem('user')||'{}');return u.id==null?'':String(u.id)}catch{return ''}})()"
-	err := s.runSite(ctx, cdpEvaluate(expr, &id))
+	id, err := s.pageUserID(ctx)
 	if err == nil && id != "" {
 		s.creds.APIUser = id
 	}
 	return err
 }
 
+// Page identity is current evidence. A configured API user may still be needed
+// for API request headers when the page does not expose identity in storage.
+func (s *Session) pageUserID(ctx context.Context) (string, error) {
+	var id string
+	expr := "(()=>{if(location.origin!==" + jsonJS(s.site.BaseURL) + ")return '';try{const u=JSON.parse(localStorage.getItem('user')||'{}');return u.id==null?'':String(u.id)}catch{return ''}})()"
+	err := s.runSite(ctx, cdpEvaluate(expr, &id))
+	return id, err
+}
+
 func (s *Session) Snapshot(ctx context.Context) (domain.Credentials, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.site.Adapter == "browser" {
+		if err := s.checkPageIdentity(ctx); err != nil {
+			return s.creds, err
+		}
+	}
 	var cookies []*network.Cookie
 	if err := s.runOn(s.ctx, ctx, cdpActionFunc(func(ctx context.Context) error {
 		owner := chromedp.FromContext(s.ctx)

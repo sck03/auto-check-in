@@ -13,8 +13,6 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"github.com/chromedp/chromedp"
 )
 
 func TestClosedSessionStopsPageAndPopupTraffic(t *testing.T) {
@@ -55,8 +53,9 @@ func TestClosedSessionStopsPageAndPopupTraffic(t *testing.T) {
 			if err := session.Interact(ctx, port.Interaction{Type: "focus"}); err != nil {
 				t.Fatal(err)
 			}
-			// A newly shown native window needs to paint before pointer hit testing.
-			if err := driver.run(ctx, cdpEvaluate("new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))))", nil, chromedp.EvalAwaitPromise)); err != nil {
+			// Hidden native windows can suspend animation frames. Check the actual
+			// pointer target with a bounded read before delivering the real click.
+			if err := driver.pollPage(ctx, "document.elementFromPoint(80,40)===document.querySelector('button')", nil, 3*time.Second); err != nil {
 				t.Fatal(err)
 			}
 			if err := session.Interact(ctx, port.Interaction{Type: "click", X: 80, Y: 40}); err != nil {

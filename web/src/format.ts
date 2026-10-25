@@ -26,9 +26,12 @@ export function quota(value: number | null | undefined, unit: string, ratio: num
 export function scheduleLabel(schedule: Schedule) {
   return schedule.window_start + '–' + schedule.window_end
 }
-export function today(value: string | null) {
+export function beijingDay() {
+  return dayFormatter.format(new Date())
+}
+export function today(value: string | null, day = beijingDay()) {
   if (!value) return false
-  return dayFormatter.format(new Date(value)) === dayFormatter.format(new Date())
+  return dayFormatter.format(new Date(value)) === day
 }
 export const statusLabels: Record<string, string> = {
   ready: '待签到',

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onScopeDispose, ref, watch } from 'vue'
 import { request } from '../api'
-import { scheduleLabel, time, today } from '../format'
+import { beijingDay, scheduleLabel, time, today } from '../format'
 import type { Account, EnqueueResult, LoginInfo, Site, Template } from '../types'
 import AccountForm from '../components/AccountForm.vue'
 import Icon from '../components/Icon.vue'
@@ -33,13 +33,25 @@ const deleting = ref<Account | null>(null),
 const siteMap = computed(() => new Map(props.sites.map((s) => [s.id, s])))
 const attention = (a: Account) =>
   ['needs_attention', 'unverified', 'interrupted'].includes(a.last_status)
-const attentionCount = computed(() => props.accounts.filter(attention).length)
+const accountIndex = computed(() => {
+  const searchNames = new Map<string, string>()
+  const existing = new Set<string>()
+  let attentionCount = 0
+  for (const account of props.accounts) {
+    existing.add(account.id)
+    searchNames.set(
+      account.id,
+      (account.name + ' ' + (siteMap.value.get(account.site_id)?.name || '')).toLowerCase(),
+    )
+    if (attention(account)) attentionCount++
+  }
+  return { searchNames, existing, attentionCount, day: beijingDay() }
+})
+const isToday = (value: string | null) => today(value, accountIndex.value.day)
 const searchTerm = computed(() => search.value.toLowerCase())
 const filtered = computed(() =>
   props.accounts.filter((a) => {
-    const matches = (a.name + ' ' + (siteMap.value.get(a.site_id)?.name || ''))
-      .toLowerCase()
-      .includes(searchTerm.value)
+    const matches = accountIndex.value.searchNames.get(a.id)?.includes(searchTerm.value)
     return (
       matches &&
       (filter.value === 'all' ||
@@ -61,9 +73,8 @@ watch(pageCount, (count) => {
 })
 watch(
   () => props.accounts,
-  (accounts) => {
-    const existing = new Set(accounts.map((a) => a.id))
-    selected.value = selected.value.filter((id) => existing.has(id))
+  () => {
+    selected.value = selected.value.filter((id) => accountIndex.value.existing.has(id))
   },
 )
 async function run(ids: string[] = [], retry = false) {
@@ -86,7 +97,7 @@ async function run(ids: string[] = [], retry = false) {
   }
 }
 function runOne(a: Account) {
-  if (today(a.last_run_at) && !today(a.last_success_at)) retrying.value = a
+  if (isToday(a.last_run_at) && !isToday(a.last_success_at)) retrying.value = a
   else void run([a.id])
 }
 async function toggle(a: Account) {
@@ -177,7 +188,7 @@ function checkAll(event: Event) {
           已启用</button
         ><button :class="{ active: filter === 'attention' }" @click="filter = 'attention'">
           需要处理
-          <span v-if="attentionCount">{{ attentionCount }}</span>
+          <span v-if="accountIndex.attentionCount">{{ accountIndex.attentionCount }}</span>
         </button>
       </div>
       <label class="search"
@@ -266,11 +277,11 @@ function checkAll(event: Event) {
                 <button
                   class="small-button"
                   :aria-label="'签到 ' + a.name"
-                  :disabled="busy || !!a.active_run_id || !a.enabled || today(a.last_success_at)"
+                  :disabled="busy || !!a.active_run_id || !a.enabled || isToday(a.last_success_at)"
                   @click="runOne(a)"
                 >
                   <Icon name="play" :size="14" />{{
-                    today(a.last_run_at) && !today(a.last_success_at) ? '重试' : '签到'
+                    isToday(a.last_run_at) && !isToday(a.last_success_at) ? '重试' : '签到'
                   }}</button
                 ><button
                   class="icon-button"

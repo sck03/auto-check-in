@@ -3,6 +3,7 @@ package store
 import (
 	"auto-check-in/internal/domain"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"time"
@@ -150,12 +151,8 @@ func (s *Store) Restore(ctx context.Context, b domain.Backup) error {
 		return err
 	}
 	defer tx.Rollback()
-	var count int
-	if err = tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM accounts").Scan(&count); err != nil {
+	if err = checkRestoreDestination(ctx, tx); err != nil {
 		return err
-	}
-	if count != 0 {
-		return fmt.Errorf("%w：恢复仅支持没有账号的新数据目录", domain.ErrConflict)
 	}
 	if _, err = tx.ExecContext(ctx, "DELETE FROM runs; DELETE FROM sites"); err != nil {
 		return err
@@ -204,4 +201,42 @@ func (s *Store) Restore(ctx context.Context, b domain.Backup) error {
 		return err
 	}
 	return tx.Commit()
+}
+
+func checkRestoreDestination(ctx context.Context, tx *sql.Tx) error {
+	occupied := fmt.Errorf("%w：此数据目录已有账号、历史记录或自定义站点；请使用新的空数据目录恢复备份", domain.ErrConflict)
+	var hasData bool
+	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM accounts) OR EXISTS(SELECT 1 FROM runs)").Scan(&hasData); err != nil {
+		return err
+	}
+	if hasData {
+		return occupied
+	}
+	seeds := map[string]domain.Site{}
+	for _, template := range domain.Templates() {
+		if template.Site.ID != "" {
+			seeds[template.Site.ID] = template.Site
+		}
+	}
+	rows, err := tx.QueryContext(ctx, "SELECT config FROM sites")
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var raw string
+		var site domain.Site
+		if err = rows.Scan(&raw); err != nil {
+			return err
+		}
+		if err = json.Unmarshal([]byte(raw), &site); err != nil {
+			return err
+		}
+		seed, ok := seeds[site.ID]
+		site.Version = seed.Version
+		if !ok || site != seed {
+			return occupied
+		}
+	}
+	return rows.Err()
 }

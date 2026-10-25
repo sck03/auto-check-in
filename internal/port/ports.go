@@ -10,7 +10,7 @@ import (
 
 var (
 	ErrManualRequired     = errors.New("需要人工登录或处理验证")
-	ErrUncertain          = errors.New("操作已发出但未收到可核验结果")
+	ErrUncertain          = errors.New("操作可能已发出，但未收到可核验结果")
 	ErrBrowserUnavailable = errors.New("未找到 Chromium / Chrome / Edge，请配置 CHECKIN_BROWSER_PATH")
 	ErrBrowserBusy        = errors.New("浏览器会话已达上限（2 个），请关闭一个登录会话后再试")
 )
@@ -52,10 +52,26 @@ type Executor interface {
 // CapacitySource is optional: executors without scarce resources need no hook.
 // Changed is a broadcast captured with the snapshot; nil means no notifications.
 type Capacity struct {
+	// LimitedTransports require an atomic reservation before a queued task is
+	// claimed. BlockedTransports remains useful for drivers without reservations.
+	LimitedTransports []string
 	BlockedTransports []string
 	Changed           <-chan struct{}
 }
 type CapacitySource interface{ Capacity() Capacity }
+
+// TransportReservation bridges queue admission and driver startup without
+// exposing driver resources. Bind carries the permit into Execute/Open;
+// Release is idempotent and also releases an unused or failed startup permit.
+// Unbound temporary permits must not publish availability broadcasts; otherwise
+// idle claimants can repeatedly wake one another while probing an empty queue.
+type TransportReservation interface {
+	Bind(context.Context) context.Context
+	Release()
+}
+type TransportReserver interface {
+	TryReserveTransport(string) (TransportReservation, bool)
+}
 
 // QueueRevisionSource reports committed implicit reschedules during Claim.
 // It lets the engine re-arm timers without storage callbacks or idle polling.
@@ -106,6 +122,7 @@ type Repository interface {
 	CancelQueued(context.Context, string, time.Time) error
 	BeginLogin(context.Context, string, time.Time) (domain.Run, error)
 	FinishLogin(context.Context, string, *domain.Credentials, string, string, time.Time) error
+	Run(context.Context, string) (domain.Run, error)
 	Runs(context.Context, domain.RunFilter) (domain.RunPage, error)
 	Recover(context.Context, time.Time) error
 	Prune(context.Context, time.Time) error

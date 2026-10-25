@@ -2,6 +2,7 @@
 import { computed, reactive, ref } from 'vue'
 import { request } from '../api'
 import type { Account, AccountInput, AuthMethod, CredentialPatch, Site, Template } from '../types'
+import { validatedName } from '../validation'
 import Modal from './Modal.vue'
 import ScheduleFields from './ScheduleFields.vue'
 import Icon from './Icon.vue'
@@ -30,13 +31,23 @@ const busy = ref(false),
 function changeSite() {
   const template = props.templates.find((t) => t.id === site.value?.template_id)
   if (template) form.schedule = { ...template.schedule }
-  form.method = site.value?.adapter === 'agentrouter' ? 'github' : 'cookie'
+  Object.assign(form, {
+    method: site.value?.adapter === 'agentrouter' ? 'github' : 'cookie',
+    username: '',
+    api_user: '',
+    password: '',
+    cookie_header: '',
+    token: '',
+    clear_session: false,
+  })
+  error.value = ''
 }
 async function save() {
   if (busy.value) return
   busy.value = true
   error.value = ''
   try {
+    const name = validatedName(form.name, '账号')
     const credentials: CredentialPatch = { method: form.method }
     if (form.username !== (props.account?.auth.username || '')) credentials.username = form.username
     if (form.api_user !== (props.account?.auth.api_user || '')) credentials.api_user = form.api_user
@@ -45,7 +56,7 @@ async function save() {
     if (form.token || form.clear_session) credentials.token = form.token
     if (form.clear_session && credentials.api_user === undefined) credentials.api_user = ''
     const body: AccountInput = {
-      name: form.name,
+      name,
       site_id: form.site_id,
       enabled: form.enabled,
       schedule: form.schedule,
@@ -75,7 +86,7 @@ async function save() {
             >账号名称<input
               v-model="form.name"
               required
-              maxlength="60"
+              maxlength="120"
               placeholder="例如：我的主账号"
           /></label>
           <label

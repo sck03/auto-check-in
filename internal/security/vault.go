@@ -167,7 +167,10 @@ func EncryptBackup(plain []byte, password string) ([]byte, error) {
 }
 
 func DecryptBackup(archive []byte, password string) ([]byte, error) {
-	if len(archive) > domain.MaxBackupArchiveBytes || len(password) > 1024 {
+	if err := ValidateBackupPassword(password); err != nil {
+		return nil, err
+	}
+	if len(archive) > domain.MaxBackupArchiveBytes {
 		return nil, errors.New("备份或口令超出限制")
 	}
 	var env backupEnvelope

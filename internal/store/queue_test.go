@@ -214,3 +214,110 @@ func TestQueuedAutomaticWorkExpiresAtNine(t *testing.T) {
 		})
 	}
 }
+
+func TestCancelManualQueuePreservesFutureAutomaticPlan(t *testing.T) {
+	s, _, _ := testStore(t)
+	a, _ := addAccount(t, s, "future-plan")
+	ctx := context.Background()
+	day, _ := domain.DayBounds(testNow)
+	now := day.Add(7*time.Hour + 50*time.Minute)
+	planned := a.Schedule.ScheduledTime(now, a.ID)
+	run, err := s.Enqueue(ctx, a.ID, "manual", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.CancelQueued(ctx, run.ID, now.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	a, err = s.Account(ctx, a.ID)
+	if err != nil || a.NextRunAt == nil || !a.NextRunAt.Equal(planned) {
+		t.Fatal("cancelling a manual task displaced today's future plan", a.NextRunAt, err)
+	}
+	if queued, err := s.Enqueue(ctx, a.ID, "scheduled", planned); err != nil || queued.Attempt != 1 {
+		t.Fatal("the original automatic plan no longer runs", queued, err)
+	}
+}
+
+func TestCancelManualRetryKeepsUnknownAccountPaused(t *testing.T) {
+	for _, status := range []string{domain.Unverified, domain.Interrupted, domain.NeedsAttention} {
+		t.Run(status, func(t *testing.T) {
+			s, _, _ := testStore(t)
+			a, _ := addAccount(t, s, status)
+			ctx := context.Background()
+			run, err := s.Enqueue(ctx, a.ID, "manual", testNow)
+			if err != nil {
+				t.Fatal(err)
+			}
+			finish(t, s, run.ID, domain.Result{Status: status}, testNow)
+			run, err = s.Enqueue(ctx, a.ID, "manual_retry", testNow.Add(time.Minute))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = s.CancelQueued(ctx, run.ID, testNow.Add(2*time.Minute)); err != nil {
+				t.Fatal(err)
+			}
+			a, err = s.Account(ctx, a.ID)
+			if err != nil || a.NextRunAt != nil || a.LastStatus != status {
+				t.Fatal("cancelling an unstarted retry resumed a paused account", a, err)
+			}
+			if due, err := s.DueAccounts(ctx, testNow.AddDate(0, 0, 2)); err != nil || len(due) != 0 {
+				t.Fatal("paused account became eligible for automatic work", due, err)
+			}
+		})
+	}
+}
+
+func TestManualQueueUsesAttemptBudgetOfItsStartDay(t *testing.T) {
+	s, _, _ := testStore(t)
+	a, _ := addAccount(t, s, "cross-day")
+	ctx := context.Background()
+	day, _ := domain.DayBounds(testNow)
+	for i := 0; i < 3; i++ {
+		now := day.Add(time.Duration(20+i) * time.Hour)
+		trigger := "manual_retry"
+		if i == 0 {
+			trigger = "manual"
+		}
+		run, err := s.Enqueue(ctx, a.ID, trigger, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		finish(t, s, run.ID, domain.Result{Status: domain.Failed, Retryable: true}, now)
+	}
+	queued, err := s.Enqueue(ctx, a.ID, "manual_retry", day.Add(23*time.Hour+59*time.Minute))
+	if err != nil || queued.Attempt != 4 {
+		t.Fatal("failed to create yesterday's queued retry", queued, err)
+	}
+	now := day.AddDate(0, 0, 1).Add(8*time.Hour + 5*time.Minute)
+	claimed, err := s.Claim(ctx, domain.ClaimOptions{AllowScheduled: true, Now: now})
+	if err != nil || claimed == nil || claimed.Attempt != 1 {
+		t.Fatal("yesterday's attempt count consumed today's budget", claimed, err)
+	}
+	stored, err := s.Run(ctx, claimed.ID)
+	if err != nil || stored.Attempt != 1 {
+		t.Fatal("claimed attempt was not persisted", stored, err)
+	}
+	if err = s.Finish(ctx, claimed.ID, domain.Result{Status: domain.Failed, Retryable: true}, nil, domain.DefaultSettings(), now); err != nil {
+		t.Fatal(err)
+	}
+	a, err = s.Account(ctx, a.ID)
+	if err != nil || a.NextRunAt == nil || !a.NextRunAt.After(now) || !a.NextRunAt.Before(now.Add(6*time.Minute)) {
+		t.Fatal("new day's first failure did not get its normal retry", a.NextRunAt, err)
+	}
+}
+
+func BenchmarkPruneWithoutExpiredHistory(b *testing.B) {
+	s, _, _ := testStore(b)
+	_, err := s.db.Exec(`WITH RECURSIVE history(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM history WHERE n<100000)
+INSERT INTO runs(id,account_name,site_name,action,trigger,status,attempt,created_at,started_at,finished_at)
+SELECT 'retained-'||n,'account','site','checkin','scheduled','succeeded',1,?,?,? FROM history`, millis(testNow), millis(testNow), millis(testNow))
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		if err := s.Prune(context.Background(), testNow.AddDate(0, 0, -90)); err != nil {
+			b.Fatal(err)
+		}
+	}
+}

@@ -449,6 +449,16 @@ test('访问保护、加密备份和空白实例恢复', async ({ page }) => {
   expect(archive.toString()).not.toContain('backup-user')
   const all = await api('/accounts')
   await api('/accounts/' + all[0].id, 'DELETE')
+  const occupied = await fetch(url + '/api/v1/backup/restore', {
+    method: 'POST',
+    headers: auth,
+    body: JSON.stringify({
+      password: 'e2e-long-backup-password',
+      archive: archive.toString('base64'),
+    }),
+  })
+  expect(occupied.status).toBe(409)
+  await api('/sites/' + all[0].site_id, 'DELETE')
   await api('/backup/restore', 'POST', {
     password: 'e2e-long-backup-password',
     archive: archive.toString('base64'),
@@ -697,40 +707,40 @@ test('空闲降低轮询频率，运行中及时刷新，隐藏界面停止轮�
   expect(errors).toEqual([])
 })
 
-test('打开的执行详情随任务结果刷新', async ({ page }) => {
+test('执行中筛选里的详情在记录离开当前列表后仍更新', async ({ page }) => {
   await pauseWorkspacePolling(page)
   let finished = false
-  await page.route('**/api/v1/runs?*', async (route) => {
+  const run = () => {
     const status = finished ? 'succeeded' : 'running'
-    await route.fulfill({
-      json: {
-        total: 1,
-        items: [
-          {
-            id: 'live-detail',
-            account_id: 'fixture',
-            account_name: '详情账号',
-            site_name: '测试站',
-            action: 'checkin',
-            trigger: 'manual',
-            status,
-            attempt: 1,
-            created_at: '2026-10-16T00:00:00Z',
-            started_at: '2026-10-16T00:00:00Z',
-            finished_at: finished ? '2026-10-16T00:00:10Z' : null,
-            result: {
-              status,
-              message: finished ? '签到结果已确认' : '正在执行签到',
-              unit: 'USD',
-              quota_per_unit: 500000,
-              reward: finished ? 250000 : null,
-            },
-          },
-        ],
+    return {
+      id: 'live-detail',
+      account_id: 'fixture',
+      account_name: '详情账号',
+      site_name: '测试站',
+      action: 'checkin',
+      trigger: 'manual',
+      status,
+      attempt: 1,
+      created_at: '2026-10-16T00:00:00Z',
+      started_at: '2026-10-16T00:00:00Z',
+      finished_at: finished ? '2026-10-16T00:00:10Z' : null,
+      result: {
+        status,
+        message: finished ? '签到结果已确认' : '正在执行签到',
+        unit: 'USD',
+        quota_per_unit: 500000,
+        reward: finished ? 250000 : null,
       },
-    })
+    }
+  }
+  await page.route('**/api/v1/runs?*', async (route) => {
+    const filtered = new URL(route.request().url()).searchParams.get('status') === 'running'
+    const items = finished && filtered ? [] : [run()]
+    await route.fulfill({ json: { total: items.length, items } })
   })
+  await page.route('**/api/v1/runs/live-detail', (route) => route.fulfill({ json: run() }))
   await selectNav(page, '执行记录')
+  await page.getByRole('combobox', { name: '状态', exact: true }).selectOption('running')
   await page.getByRole('button', { name: '查看记录 详情账号' }).click()
   const dialog = page.getByRole('dialog')
   await expect(dialog.getByText('正在执行签到', { exact: true })).toBeVisible()
@@ -739,6 +749,7 @@ test('打开的执行详情随任务结果刷新', async ({ page }) => {
   await expect(dialog.getByText('签到结果已确认', { exact: true })).toBeVisible()
   await expect(dialog.getByText('已完成', { exact: true })).toBeVisible()
   await expect(dialog.getByText('$0.5', { exact: true })).toBeVisible()
+  await expect(page.getByText('共 0 条记录 · 北京时间')).toBeVisible()
   expect(errors).toEqual([])
 })
 
@@ -998,6 +1009,184 @@ test('退出管理界面后丢弃迟到的刷新响应', async ({ page }) => {
   }
   expect(errors).toEqual([])
 })
+
+test('中文站点和账号名称按去空白后的 UTF-8 字节校验，不发送超限请求', async ({ page }) => {
+  let siteWrites = 0,
+    accountWrites = 0
+  page.on('request', (request) => {
+    if (request.method() !== 'POST') return
+    if (request.url().endsWith('/api/v1/sites')) siteWrites++
+    if (request.url().endsWith('/api/v1/accounts')) accountWrites++
+  })
+  await selectNav(page, '站点管理')
+  await page.getByRole('button', { name: '添加站点', exact: true }).click()
+  await page.getByLabel('站点名称', { exact: true }).fill('站'.repeat(41))
+  await page.getByLabel('站点地址', { exact: true }).fill(siteURL)
+  await page.getByRole('button', { name: '保存站点', exact: true }).click()
+  await expect(page.getByRole('alert')).toContainText('站点名称须为 1 至 120 个 UTF-8 字节')
+  expect(siteWrites).toBe(0)
+  await page.getByLabel('站点名称', { exact: true }).fill('  ' + '站'.repeat(40) + '  ')
+  await page.getByRole('button', { name: '保存站点', exact: true }).click()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  const site = (await api('/sites')).find((entry: any) => entry.name === '站'.repeat(40))
+  expect(site).toBeTruthy()
+  expect(siteWrites).toBe(1)
+  await selectNav(page, '账号签到')
+  await page.getByRole('button', { name: '添加账号', exact: true }).click()
+  await page.getByLabel('所属站点').selectOption(site.id)
+  await page.getByLabel('账号名称', { exact: true }).fill('账'.repeat(41))
+  await page.getByRole('button', { name: '保存账号', exact: true }).click()
+  await expect(page.getByRole('alert')).toContainText('账号名称须为 1 至 120 个 UTF-8 字节')
+  expect(accountWrites).toBe(0)
+  await page.getByLabel('账号名称', { exact: true }).fill('  ' + '账'.repeat(40) + '  ')
+  await page.getByRole('button', { name: '保存账号', exact: true }).click()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  expect((await api('/accounts'))[0].name).toBe('账'.repeat(40))
+  expect(accountWrites).toBe(1)
+  expect(errors).toEqual([])
+})
+
+test('创建账号切换站点后清除旧站点的全部凭据', async ({ page }) => {
+  const templates = await api('/templates')
+  const template = templates.find((entry: any) => entry.id === 'newapi').site
+  const first = await api('/sites', 'POST', {
+    ...template,
+    id: '',
+    name: '凭据来源站',
+    base_url: siteURL,
+  })
+  const second = await api('/sites', 'POST', {
+    ...template,
+    id: '',
+    name: '凭据目标站',
+    base_url: siteURL,
+  })
+  await page.getByRole('button', { name: '刷新数据' }).click()
+  await page.getByRole('button', { name: '添加账号', exact: true }).click()
+  await page.getByLabel('账号名称', { exact: true }).fill('切站点账号')
+  await page.getByLabel('所属站点').selectOption(first.id)
+  await page.getByLabel(/^Cookie/).fill('session=source-secret')
+  await page.getByLabel(/^API 用户 ID/).fill('source-user')
+  await page.getByText('更多凭据选项', { exact: true }).click()
+  await page.getByLabel(/^用户访问令牌/).fill('source-token')
+  await page.getByLabel('登录方式').selectOption('password')
+  await page.getByLabel('用户名或邮箱').fill('source-name')
+  await page.getByLabel('密码', { exact: true }).fill('source-password')
+  await page.getByLabel('所属站点').selectOption(second.id)
+  await expect(page.getByLabel('登录方式')).toHaveValue('cookie')
+  await expect(page.getByLabel(/^Cookie/)).toHaveValue('')
+  await expect(page.getByLabel(/^API 用户 ID/)).toHaveValue('')
+  await expect(page.getByLabel(/^用户访问令牌/)).toHaveValue('')
+  await page.getByLabel('登录方式').selectOption('password')
+  await expect(page.getByLabel('用户名或邮箱')).toHaveValue('')
+  await expect(page.getByLabel('密码', { exact: true })).toHaveValue('')
+  await page.getByLabel('登录方式').selectOption('cookie')
+  await page.getByRole('button', { name: '保存账号' }).click()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  expect((await api('/accounts'))[0]).toMatchObject({
+    site_id: second.id,
+    auth: { username: '', api_user: '', has_password: false, has_session: false, has_token: false },
+  })
+  expect(errors).toEqual([])
+})
+
+test('设置冲突可保留编辑重试并保留其他客户端更新，也可重新载入', async ({ page }) => {
+  await selectNav(page, '设置')
+  const field = page.getByRole('spinbutton', { name: '首次重试等待（秒）' })
+  await field.fill('360')
+  let latest = await api('/settings')
+  latest = await api('/settings', 'PUT', { ...latest, concurrency: 3, retention_days: 180 })
+  await page.getByRole('button', { name: '保存设置', exact: true }).click()
+  await expect(page.getByRole('button', { name: '保留编辑并重试' })).toBeVisible()
+  await page.getByRole('button', { name: '保留编辑并重试' }).click()
+  await expect(page.getByRole('button', { name: '保留编辑并重试' })).toHaveCount(0)
+  await expect(field).toHaveValue('360')
+  expect(await api('/settings')).toMatchObject({
+    retry_base_seconds: 360,
+    concurrency: 3,
+    retention_days: 180,
+  })
+  await field.fill('480')
+  latest = await api('/settings')
+  await api('/settings', 'PUT', { ...latest, concurrency: 4 })
+  await page.getByRole('button', { name: '保存设置', exact: true }).click()
+  await page.getByRole('button', { name: '重新载入设置' }).click()
+  await expect(field).toHaveValue('360')
+  await expect(page.getByRole('spinbutton', { name: '最多并行账号数' })).toHaveValue('4')
+  await expect(page.getByRole('button', { name: '保存设置', exact: true })).toBeDisabled()
+  expect((await api('/settings')).retry_base_seconds).toBe(360)
+  expect(errors).toEqual([])
+})
+
+test('恢复备份后清空文件选择，允许重新选择同一备份', async ({ page }) => {
+  const password = 'e2e-backup-reset-password'
+  const response = await fetch(url + '/api/v1/backup/export', {
+    method: 'POST',
+    headers: auth,
+    body: JSON.stringify({ password }),
+  })
+  expect(response.ok).toBe(true)
+  const backup = {
+    name: 'same.backup',
+    mimeType: 'application/octet-stream',
+    buffer: Buffer.from(await response.arrayBuffer()),
+  }
+  await selectNav(page, '设置')
+  await page.getByLabel('备份口令').fill(password)
+  const input = page.getByLabel('恢复文件')
+  await input.setInputFiles(backup)
+  await page.getByRole('button', { name: '恢复备份', exact: true }).click()
+  await expect(input).toHaveValue('')
+  await expect(page.getByRole('button', { name: '恢复备份', exact: true })).toBeDisabled()
+  await input.setInputFiles(backup)
+  await page.getByLabel('备份口令').fill(password)
+  await expect(page.getByRole('button', { name: '恢复备份', exact: true })).toBeEnabled()
+  expect(errors).toEqual([])
+})
+
+for (const clientYear of [2020, 2030]) {
+  test(`客户端时钟为 ${clientYear} 年时按服务器时间结束登录会话`, async ({ page }) => {
+    const account = await seedAccount('时钟偏差账号', false)
+    const serverTime = new Date('2026-10-25T00:00:00Z')
+    const meta = await api('/meta')
+    await page.getByRole('button', { name: '刷新数据' }).click()
+    await page.clock.install({ time: new Date(`${clientYear}-01-01T00:00:00Z`) })
+    await page.clock.pauseAt(new Date(`${clientYear}-01-01T00:00:01Z`))
+    let calibrated = 0
+    await page.route('**/api/v1/meta', async (route) => {
+      await route.fulfill({
+        json: { ...meta, server_time: serverTime.toISOString() },
+      })
+      calibrated++
+    })
+    await page.route('**/api/v1/accounts/' + account.id + '/login', (route) =>
+      route.fulfill({
+        status: 201,
+        json: {
+          id: 'clock-session',
+          account_id: account.id,
+          native_window: true,
+          width: 1200,
+          height: 800,
+          expires_at: new Date(serverTime.getTime() + 600000).toISOString(),
+        },
+      }),
+    )
+    await page.route('**/api/v1/sessions/clock-session', (route) => route.fulfill({ status: 204 }))
+    await page.getByRole('button', { name: '浏览器登录 时钟偏差账号' }).click()
+    await expect.poll(() => calibrated).toBe(2)
+    // Allow both fulfilled fetch bodies to reach Vue before advancing ten minutes.
+    await page.waitForTimeout(50)
+    await page.clock.runFor(1)
+    await expect(page.getByRole('button', { name: '保存会话', exact: true })).toBeEnabled()
+    await page.clock.runFor(600001)
+    await expect(page.getByText('登录会话已结束或过期，请关闭后重新打开。')).toBeVisible()
+    await expect(page.getByRole('button', { name: '保存会话', exact: true })).toBeDisabled()
+    await page.getByRole('button', { name: '取消登录', exact: true }).click()
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    expect(errors).toEqual([])
+  })
+}
 
 const fixtureHTML = `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>测试登录页</title>
 <style>body{margin:40px;font:18px sans-serif;background:#f4f8f6}h1{color:#297860;font-size:28px}input{position:absolute;left:60px;width:320px;height:38px;padding:4px;font:18px sans-serif}input[name=username]{top:115px}input[name=password]{top:175px}button{position:absolute;top:235px;left:60px;padding:10px 25px}#message{position:absolute;top:300px}</style>

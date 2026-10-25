@@ -2,6 +2,7 @@
 import { computed, ref } from 'vue'
 import { request } from '../api'
 import type { Account, Site, Template } from '../types'
+import { validatedName } from '../validation'
 import Icon from '../components/Icon.vue'
 import Modal from '../components/Modal.vue'
 const props = defineProps<{ sites: Site[]; templates: Template[]; accounts: Account[] }>()
@@ -76,6 +77,7 @@ async function save() {
   busy.value = true
   error.value = ''
   try {
+    form.value.name = validatedName(form.value.name, '站点')
     await request(
       '/sites' + (isNew.value ? '' : '/' + form.value.id),
       isNew.value ? 'POST' : 'PUT',
@@ -174,7 +176,7 @@ async function remove() {
           >站点名称<input
             v-model="form.name"
             required
-            maxlength="60"
+            maxlength="120"
             placeholder="例如：我的 New API 站点"
         /></label>
         <label

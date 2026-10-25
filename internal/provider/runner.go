@@ -24,6 +24,13 @@ func (r *Runner) Capacity() port.Capacity {
 	return port.Capacity{}
 }
 
+func (r *Runner) TryReserveTransport(transport string) (port.TransportReservation, bool) {
+	if source, ok := r.Factory.(port.TransportReserver); ok {
+		return source.TryReserveTransport(transport)
+	}
+	return nil, true
+}
+
 func (r *Runner) Execute(ctx context.Context, site domain.Site, c domain.Credentials) (result domain.Result, updated *domain.Credentials) {
 	stage := "prepare"
 	var before *int64
@@ -43,7 +50,7 @@ func (r *Runner) Execute(ctx context.Context, site domain.Site, c domain.Credent
 	}()
 	registry := r.Registry
 	if registry == nil {
-		registry = DefaultRegistry()
+		registry = defaultRegistry
 	}
 	adapter, ok := registry[site.Adapter]
 	if !ok {

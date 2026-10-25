@@ -22,9 +22,8 @@ func (s *Session) ConfirmedLogin(ctx context.Context) bool {
 	if id == nil || *id == "" {
 		return false
 	}
-	var matches bool
-	expr := "(()=>{if(location.origin!==" + jsonJS(s.site.BaseURL) + ")return false;try{return String(JSON.parse(localStorage.getItem('user')||'{}').id)===" + jsonJS(*id) + "}catch{return false}})()"
-	if err := s.runSite(ctx, cdpEvaluate(expr, &matches)); err != nil || !matches {
+	current, err := s.pageUserID(ctx)
+	if err != nil || current != *id {
 		return false
 	}
 	cookies, err := cdp.Call(ctx, chromedp.FromContext(s.ctx).Target, network.GetCookies, network.GetCookiesParams{URLs: []string{s.site.BaseURL}})
@@ -39,7 +38,7 @@ func (s *Session) ConfirmedLogin(ctx context.Context) bool {
 	return false
 }
 
-func (f *Factory) allocateSession(ctx context.Context, site domain.Site, c domain.Credentials, visible bool) (*Session, error) {
+func (f *Factory) allocateSession(ctx context.Context, site domain.Site, c domain.Credentials, visible bool, releaseSlot func()) (*Session, error) {
 	var browserCtx context.Context
 	var cancel context.CancelFunc
 	var cleanup func()
@@ -59,7 +58,7 @@ func (f *Factory) allocateSession(ctx context.Context, site domain.Site, c domai
 		cleanup = f.releasePool
 	}
 	stop := context.AfterFunc(ctx, cancel)
-	s := &Session{ctx: browserCtx, cancel: func() { stop(); cancel() }, site: site, creds: c,
+	s := &Session{ctx: browserCtx, cancel: func() { stop(); cancel() }, site: site, creds: c, expectedUser: c.APIUser,
 		nativeWindow: visible, browserToken: c.Storage[site.BaseURL]["userToken"] != "", loginResponses: make(chan port.Response, 8)}
 	s.cleanup = func() {
 		cleanup()
@@ -68,7 +67,7 @@ func (f *Factory) allocateSession(ctx context.Context, site domain.Site, c domai
 			delete(f.visible, s)
 			f.poolMu.Unlock()
 		}
-		f.releaseSlot()
+		releaseSlot()
 	}
 	if visible {
 		f.poolMu.Lock()

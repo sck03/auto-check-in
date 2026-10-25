@@ -4,6 +4,7 @@ let connectionEpoch = 0
 const snapshots = new Map<string, { etag: string; value: unknown }>()
 const snapshotPaths = new Set(['/accounts', '/sites', '/settings'])
 const mutationListeners = new Set<() => void>()
+const controllers = new Set<AbortController>()
 
 // Mutation completion outlives the view that initiated it. The application owns
 // refreshes, so navigating away during a slow POST cannot lose the notification.
@@ -33,8 +34,15 @@ export class ApiError extends Error {
     super(message)
   }
 }
+export class ConnectionChangedError extends Error {
+  constructor() {
+    super('连接已切换，旧请求结果已丢弃')
+    this.name = 'ConnectionChangedError'
+  }
+}
 export function setToken(token: string) {
   connectionEpoch++
+  for (const controller of controllers) controller.abort()
   snapshots.clear()
   accessToken = token.trim()
   if (accessToken) sessionStorage.setItem('checkin.access', accessToken)
@@ -63,6 +71,7 @@ async function response<T>(
   const epoch = connectionEpoch
   const cached = conditional ? snapshots.get(path) : undefined
   const controller = new AbortController()
+  controllers.add(controller)
   const signal = options.signal
     ? AbortSignal.any([controller.signal, options.signal])
     : controller.signal
@@ -77,6 +86,7 @@ async function response<T>(
       body: body === undefined ? undefined : JSON.stringify(body),
       signal,
     })
+    if (epoch !== connectionEpoch) throw new ConnectionChangedError()
     if (
       (res.ok || res.status === 409) &&
       changesWorkspace(path, method) &&
@@ -91,6 +101,7 @@ async function response<T>(
       throw new ApiError(payload?.error?.message || '服务暂时无法处理请求', res.status)
     }
     const value = await read(res)
+    if (epoch !== connectionEpoch) throw new ConnectionChangedError()
     // A late read from an older login must never repopulate its snapshots.
     if (conditional && epoch === connectionEpoch && !signal.aborted) {
       const etag = res.headers.get('ETag')
@@ -99,11 +110,13 @@ async function response<T>(
     }
     return value
   } catch (error) {
+    if (epoch !== connectionEpoch) throw new ConnectionChangedError()
     if (options.signal?.aborted) throw error
     if (error instanceof ApiError) throw error
     throw new Error('连接已中断或请求超时，请确认程序仍在运行')
   } finally {
     clearTimeout(timer)
+    controllers.delete(controller)
   }
 }
 export function request<T>(

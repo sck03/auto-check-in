@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onScopeDispose, ref, watch } from 'vue'
-import { request } from '../api'
+import { ApiError, request } from '../api'
 import { quota, statusLabels, time } from '../format'
 import type { Account, Run, RunPage } from '../types'
 import Icon from '../components/Icon.vue'
@@ -14,9 +14,13 @@ const account = ref(''),
   offset = ref(0),
   error = ref('')
 const detail = ref<Run | null>(null)
+const detailError = ref('')
 let controller: AbortController | undefined
 let activeQuery = ''
 let pendingRefresh = false
+let detailController: AbortController | undefined
+let activeDetail = ''
+let pendingDetailRefresh = false
 async function load() {
   const params = new URLSearchParams({
     account_id: account.value,
@@ -40,8 +44,6 @@ async function load() {
     })
     if (!current.signal.aborted) {
       page.value = data
-      if (detail.value)
-        detail.value = data.items.find((run) => run.id === detail.value?.id) || detail.value
       error.value = ''
     }
   } catch (e) {
@@ -52,6 +54,49 @@ async function load() {
       if (pendingRefresh) void load()
     }
   }
+}
+async function loadDetail() {
+  const id = detail.value?.id
+  if (!id) {
+    detailController?.abort()
+    detailController = undefined
+    pendingDetailRefresh = false
+    detailError.value = ''
+    return
+  }
+  if (detailController && activeDetail === id) {
+    pendingDetailRefresh = true
+    return
+  }
+  detailController?.abort()
+  const current = new AbortController()
+  detailController = current
+  activeDetail = id
+  pendingDetailRefresh = false
+  try {
+    const value = await request<Run>('/runs/' + encodeURIComponent(id), 'GET', undefined, {
+      signal: current.signal,
+    })
+    if (!current.signal.aborted && detail.value?.id === id) {
+      detail.value = value
+      detailError.value = ''
+    }
+  } catch (e) {
+    if (!current.signal.aborted)
+      detailError.value =
+        e instanceof ApiError && e.status === 404
+          ? '这条记录已不存在，可能已超过保留期限。'
+          : (e as Error).message
+  } finally {
+    if (detailController === current) {
+      detailController = undefined
+      if (pendingDetailRefresh) void loadDetail()
+    }
+  }
+}
+function refresh() {
+  void load()
+  void loadDetail()
 }
 async function cancel(run: Run) {
   try {
@@ -68,10 +113,15 @@ watch(
   { flush: 'sync' },
 )
 watch([account, status, action, offset, () => props.revision], load, { immediate: true })
+watch(() => props.revision, loadDetail)
+watch(() => detail.value?.id, loadDetail, { flush: 'sync' })
 onScopeDispose(() => {
   controller?.abort()
   controller = undefined
   pendingRefresh = false
+  detailController?.abort()
+  detailController = undefined
+  pendingDetailRefresh = false
 })
 const duration = (r: Run) =>
   r.started_at && r.finished_at
@@ -111,6 +161,7 @@ const evidence: Record<string, string> = {
   before_reset: '尚未到每日 08:00',
   schedule_deferred: '计划已过期，已安排下次执行',
   rate_limit_deferred: '站点冷却时间尚未结束，已延后计划',
+  window_changed: '系统时间变化或恢复后超出自动执行窗口',
   login_required: '此站需要重新登录',
 }
 const stages: Record<string, string> = {
@@ -128,7 +179,7 @@ const stages: Record<string, string> = {
       <h2>执行记录</h2>
       <p>查看每次尝试的结果、奖励与后续处理。</p>
     </div>
-    <button class="button secondary" @click="load"><Icon name="refresh" />刷新记录</button>
+    <button class="button secondary" @click="refresh"><Icon name="refresh" />刷新记录</button>
   </div>
   <div v-if="error" role="alert" class="notice error">{{ error }}</div>
   <div class="panel">
@@ -236,6 +287,7 @@ const stages: Record<string, string> = {
     </div>
   </div>
   <Modal v-if="detail" title="执行详情" @close="detail = null">
+    <div v-if="detailError" class="notice error" role="alert">{{ detailError }}</div>
     <div class="detail-heading">
       <h3>{{ detail.account_name }}</h3>
       <StatusBadge :status="detail.status" />

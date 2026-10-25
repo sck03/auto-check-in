@@ -176,7 +176,7 @@ func Start(config Config) (rt *Runtime, err error) {
 	if err = os.WriteFile(filepath.Join(dir, "endpoint.json"), endpoint, 0600); err != nil {
 		return nil, err
 	}
-	rt.stopClock, err = systemtime.Watch(service.Engine.Notify)
+	rt.stopClock, err = systemtime.Watch(service.Engine.TimeChanged)
 	if err != nil {
 		return nil, fmt.Errorf("无法监听系统时间变化：%w", err)
 	}

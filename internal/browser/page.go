@@ -3,13 +3,13 @@ package browser
 import (
 	"context"
 	_ "embed"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
 
 	"auto-check-in/internal/domain"
 	"auto-check-in/internal/port"
-	"github.com/chromedp/chromedp"
 )
 
 //go:embed page_checkin.js
@@ -74,12 +74,22 @@ func (s *Session) navigateCheckIn(ctx context.Context) error {
 }
 
 func (s *Session) checkPageIdentity(ctx context.Context) error {
-	expected := s.creds.APIUser
-	if err := s.refreshUserID(ctx); err != nil {
+	expected := s.expectedUser
+	if expected == "" {
+		expected = s.creds.APIUser
+	}
+	current, err := s.pageUserID(ctx)
+	if err != nil {
 		return err
 	}
-	if expected != "" && s.creds.APIUser != expected {
+	if expected != "" && current == "" {
+		return fmt.Errorf("页面未提供可核验的当前用户身份，未提交签到：%w", port.ErrManualRequired)
+	}
+	if expected != "" && current != expected {
 		return fmt.Errorf("页面用户身份与账号不符，未提交签到：%w", port.ErrManualRequired)
+	}
+	if current != "" {
+		s.creds.APIUser = current
 	}
 	return nil
 }
@@ -110,10 +120,12 @@ func (s *Session) PageCheckIn(ctx context.Context) (domain.Result, error) {
 	if err := s.pollPage(ctx, driver+".inspect()", &state, 20*time.Second); err != nil {
 		return domain.Result{}, s.loginDiagnostic(ctx, "未找到可用的签到按钮或结果标识；请确认签到页面，必要时填写 CSS 选择器")
 	}
-	if state == "ready" {
+	if state == "ready" || state == "already" || state == "success" {
 		if err := s.checkPageIdentity(ctx); err != nil {
 			return domain.Result{}, err
 		}
+	}
+	if state == "ready" {
 		// Recheck state and target atomically. Never replay a click if its CDP
 		// response is lost: the request may already have reached the website.
 		if err := s.run(ctx, cdpEvaluate(driver+".click()", &state)); err != nil {
@@ -141,18 +153,27 @@ func (s *Session) PageCheckIn(ctx context.Context) (domain.Result, error) {
 	return domain.Result{Status: status, Message: "页面已显示明确的签到结果", Evidence: evidence}, nil
 }
 
-// Only read-only predicates may resume after navigation replaces the JS context.
+// Read-only predicates run once per tick. Keeping the timer in Go means a
+// canceled operation leaves no JavaScript polling behind in a live login tab.
 func (s *Session) pollPage(ctx context.Context, expression string, out any, timeout time.Duration) error {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	ticker := time.NewTicker(200 * time.Millisecond)
 	defer ticker.Stop()
+	expression = "(()=>{const value=(" + expression + ");return {matched:!!value,value}})()"
 	for {
-		err := s.run(ctx, cdpPoll(expression, out, chromedp.WithPollingInterval(200*time.Millisecond), chromedp.WithPollingTimeout(0)))
-		if err == nil {
-			return nil
+		var result struct {
+			Matched bool            `json:"matched"`
+			Value   json.RawMessage `json:"value"`
 		}
-		if !strings.Contains(err.Error(), "Cannot find context with specified id") &&
+		err := s.run(ctx, cdpEvaluate(expression, &result))
+		if err == nil && result.Matched {
+			if out == nil {
+				return nil
+			}
+			return json.Unmarshal(result.Value, out)
+		}
+		if err != nil && !strings.Contains(err.Error(), "Cannot find context with specified id") &&
 			!strings.Contains(err.Error(), "Execution context was destroyed") &&
 			!strings.Contains(err.Error(), "Inspected target navigated or closed") {
 			return err

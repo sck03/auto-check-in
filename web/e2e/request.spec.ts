@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test'
 import { createServer } from 'node:http'
-import { request, blob, setToken } from '../src/api'
+import { ConnectionChangedError, request, blob, setToken } from '../src/api'
 
 test('请求超时覆盖完整 JSON 和图片响应体', async () => {
   const server = createServer((_req, res) => {
@@ -75,11 +75,86 @@ test('条件读取复用未变化快照，更换令牌后清除缓存并隔离�
     const current = await request('/accounts')
     expect(observed.at(-1)?.etag).toBeNull()
     release()
-    await old
+    await expect(old).rejects.toBeInstanceOf(ConnectionChangedError)
     expect(await request('/accounts')).toBe(current)
     expect(observed.at(-1)?.etag).toBe('"current"')
   } finally {
     release()
+    setToken('')
+    globalThis.fetch = originalFetch
+    globalThis.window = originalWindow
+    globalThis.sessionStorage = originalStorage
+  }
+})
+
+test('切换连接后拒绝旧 304 和正在读取的正文，不向调用者返回旧账号', async () => {
+  const originalFetch = globalThis.fetch
+  const originalWindow = globalThis.window
+  const originalStorage = globalThis.sessionStorage
+  globalThis.window = globalThis as unknown as Window & typeof globalThis
+  globalThis.sessionStorage = {
+    setItem() {},
+    removeItem() {},
+    getItem() {
+      return null
+    },
+  } as unknown as Storage
+  try {
+    for (const mode of ['304', 'body', 'error']) {
+      let release = () => {}
+      let started = () => {}
+      const gate = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      const reading = new Promise<void>((resolve) => {
+        started = resolve
+      })
+      let oldReads = 0
+      globalThis.fetch = async (_input, options) => {
+        const headers = new Headers(options?.headers)
+        const old = headers.get('Authorization') === 'Bearer old-token'
+        if (!old && headers.get('If-None-Match') === '"current"')
+          return new Response(null, { status: 304, headers: { ETag: '"current"' } })
+        if (!old) return Response.json([{ account: 'current' }], { headers: { ETag: '"current"' } })
+        if (++oldReads === 1)
+          return Response.json([{ account: 'old' }], { headers: { ETag: '"old"' } })
+        if (mode === '304') {
+          started()
+          await gate
+          return new Response(null, { status: 304, headers: { ETag: '"old"' } })
+        }
+        return new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode(mode === 'body' ? '[' : '{'))
+              started()
+              void gate.then(() => {
+                controller.enqueue(
+                  new TextEncoder().encode(
+                    mode === 'body'
+                      ? '{"account":"old"}]'
+                      : '"error":{"message":"old unauthorized"}}',
+                  ),
+                )
+                controller.close()
+              })
+            },
+          }),
+          { status: mode === 'error' ? 401 : 200, headers: { ETag: '"old"' } },
+        )
+      }
+      setToken('old-token')
+      await request('/accounts')
+      const old = request('/accounts')
+      const rejected = expect(old).rejects.toBeInstanceOf(ConnectionChangedError)
+      await reading
+      setToken('current-token')
+      const current = await request('/accounts')
+      release()
+      await rejected
+      expect(await request('/accounts')).toBe(current)
+    }
+  } finally {
     setToken('')
     globalThis.fetch = originalFetch
     globalThis.window = originalWindow

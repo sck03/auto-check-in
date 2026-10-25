@@ -67,18 +67,6 @@ func cdpEvaluate(expr string, out any, opts ...chromedp.EvaluateOption) cdpActio
 		return json.Unmarshal(value, out)
 	}
 }
-func cdpPoll(expr string, out any, opts ...chromedp.PollOption) cdpActionFunc {
-	return func(ctx context.Context) error {
-		if out == nil {
-			return chromedp.Do(ctx, chromedp.Poll[chromedp.Void](expr, opts...))
-		}
-		value, err := chromedp.Run(ctx, chromedp.Poll[[]byte](expr, opts...))
-		if err != nil {
-			return err
-		}
-		return json.Unmarshal(value, out)
-	}
-}
 func cdpCaptureScreenshot(out *[]byte) cdpActionFunc {
 	return func(ctx context.Context) error {
 		quality, yes, no := int64(80), true, false

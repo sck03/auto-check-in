@@ -64,7 +64,11 @@ HTTP 模式使用独立 Cookie jar，生产入口通过 `transport.NewFactory` �
 
 ## 调度与存储实现
 
-`Repository.Claim(ctx, domain.ClaimOptions)` 的 `ExcludedOrigins` 和 `ExcludedTransports` 表示当前不能执行的资源范围。替换仓库时须在领取事务中跳过它们，保持原任务 queued，并保证账号只有一个活跃操作。可选实现 `port.CapacitySource`，原子返回容量快照及变化广播；先订阅再读取队列，以免漏掉名额释放。执行器不负责同站点等待、数据库重试或界面刷新。
+`Repository.Claim(ctx, domain.ClaimOptions)` 的 `ExcludedOrigins` 和 `ExcludedTransports` 表示当前不能执行的资源范围。替换仓库时须在领取事务中跳过它们，保持原任务 queued，并保证账号只有一个活跃操作。可选 `port.CapacitySource` 返回容量快照及变化广播；有稀缺资源的驱动还应报告 `LimitedTransports` 并实现 `port.TransportReserver.TryReserveTransport`。预留在领取前完成，选中的 `TransportReservation.Bind` 经 context 传给驱动消费；`Release` 必须幂等，覆盖未打开、失败、取消与正常关闭。未绑定的临时预留取得及归还不广播，避免多个空闲 worker 相互唤醒；已绑定任务的释放必须广播，即使驱动尚未打开。应用归还未用预留后重新检查可用性、订阅最新广播。执行器不负责同站点等待、数据库重试或界面刷新。
+
+仓库的 `Run(ctx,id)` 提供单条详情读取，不能依赖当前列表过滤；不存在返回 `domain.ErrNotFound`。取消未开始手动任务保留原计划和人工暂停，领取任务才按实际开始日确定 `Attempt`。系统时间通知调用 `Engine.TimeChanged`，重新核对活动自动窗口并唤醒排队计划。
+
+网页驱动必须将绑定身份与当前读取结果分开。绑定了用户 ID 的账号遇到空身份时须停止提交和会话保存，不能复用旧字段通过比较。只读页面等待使用有界、可取消的单次读取；Go 取消 CDP 等待并不会自动终止浏览器中的无限 JS 定时器。HTTP 写操作在取得连接后出错应保守保留不确定性，拨号失败等明确未发送情况才允许普通重试。
 
 会话驱动需遵守 1 MiB 响应读取上限、2 MiB 会话数据及 2048 个存储项预算；流式读取应在超限时取消。超限的已提交操作仍返回不确定结果。通过 `transport.ParseRetryAfter` 统一解析限流截止时间，不在各驱动内维护另一套规则。接口状态读取失败不能简化为“未签到”，也不能从错误提示中的签到词片段确认完成。
 

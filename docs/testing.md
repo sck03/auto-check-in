@@ -2,6 +2,11 @@
 
 ## 自动化范围
 
+- 1.0.8：缺失当前身份和错身份均零签到提交，快照拒绝伪造绑定；较大 POST 完整送达后写入错误保留不确定性，未连接错误仍可重试；页面等待取消后不再执行谓词。
+- 队列：取消未开始手动任务保留未来计划及未知结果暂停；跨午夜按领取日重算尝试；四 worker / 两浏览器名额时其他浏览器仍排队，HTTP 可起跑；未使用预留归还后虚拟空闲无新增查询。
+- 时间与备份：合成时钟前跳/回拨取消越界活动窗口、窗口内前跳缩短剩余等待；完整 48 MiB 合法备份可经 Base64 JSON 恢复；目的地的自定义/修改站点和孤立历史受到保护。
+- 前端：单条详情脱离 running 筛选后仍更新、切站点清敏感输入、设置 409 重新载入/保留修改重试、令牌代次隔离完整响应、恢复文件选择复位、客户端日期偏差不提前结束登录会话。
+
 - 1.0.7：网页密码 / OAuth 有效会话复用、明确失效后一次登录、两次独立会话执行、错误身份在点击前阻止；登录页面及接口带查询参数，登录重定向与签到导航竞争。
 - 冷却与升级：24 小时 Retry-After 跨日、重启、改计划、保存登录及备份恢复；入队 / 领取复核与时钟回拨，v5 升级保留密文和记录，迁移失败回滚 DDL。
 - 备份与资源：1000 站点可往返、超量创建和旧数据导出在解密前拒绝、超限旧会话保持可读、JSON 转义计入容量；无效口令不读取仓库。共享连接复用且账号 Cookie 不串用。
@@ -66,8 +71,11 @@ cd ..
 node scripts/native-smoke.mjs
 # 300 个账号、15,000 条历史记录的列表查询基准
 go test ./internal/store -run '^$' -bench BenchmarkAccountList -benchmem
+# 上述基准同时覆盖 10,000 账号，以及查询 + JSON 编码 + ETag 的完整成本
 # 备份采集与历史查询基准
 go test ./internal/store -run '^$' -bench 'BenchmarkBackupExport|BenchmarkHistoryQueries' -benchmem
+# 大会话编辑、接近备份上限及十万条历史清理
+go test ./internal/store -run '^$' -bench 'BenchmarkAccountMetadata|BenchmarkBackupExportLargeSnapshot|BenchmarkPrune' -benchmem
 ```
 
 端到端测试需要先生成 `dist/checkin-server.exe`（Linux 为 `dist/checkin-server`）。Windows 程序测试还需要 `dist/AutoCheckIn.exe`。测试目录在 `artifacts/`，与实际用户数据目录分开；成功后删除测试实例目录，失败时保留日志与现场，界面截图和 native-smoke 汇总继续保留。

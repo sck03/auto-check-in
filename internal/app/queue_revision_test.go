@@ -23,7 +23,7 @@ func TestImplicitQueueRescheduleRearmsScheduler(t *testing.T) {
 	repo := &reschedulingRepository{}
 	engine := NewEngine(repo, nil)
 	wake := engine.scheduleWake
-	if _, _, _, err := engine.claim(context.Background(), domain.DefaultSettings()); err != nil {
+	if _, err := engine.claim(context.Background(), domain.DefaultSettings(), port.Capacity{}); err != nil {
 		t.Fatal(err)
 	}
 	select {

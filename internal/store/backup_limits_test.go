@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -103,4 +104,37 @@ func BenchmarkBackupExport(b *testing.B) {
 			b.Fatal(err)
 		}
 	}
+}
+
+func BenchmarkBackupExportLargeSnapshot(b *testing.B) {
+	s, _, _ := testStore(b)
+	ctx := context.Background()
+	for i := 0; i < 16; i++ {
+		a, c := addAccount(b, s, fmt.Sprintf("large-%d", i))
+		c.Storage = map[string]map[string]string{"https://anyrouter.top": {"cache": strings.Repeat("x", 1<<20)}}
+		if _, err := s.SaveAccount(ctx, a, c, testNow); err != nil {
+			b.Fatal(err)
+		}
+	}
+	_, err := s.db.Exec(`WITH RECURSIVE history(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM history WHERE n<20000)
+INSERT INTO runs(id,account_id,account_name,site_name,action,trigger,status,attempt,created_at,started_at,finished_at,result)
+SELECT 'large-run-'||n,'large-0','large account','site','checkin','scheduled','succeeded',1,?,?,?,? FROM history`, millis(testNow), millis(testNow), millis(testNow), jsonText(domain.Result{Status: domain.Succeeded}))
+	if err != nil {
+		b.Fatal(err)
+	}
+	backup, err := s.Export(ctx)
+	if err != nil {
+		b.Fatal(err)
+	}
+	encoded, err := json.Marshal(backup)
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, err := s.Export(ctx); err != nil {
+			b.Fatal(err)
+		}
+	}
+	b.ReportMetric(float64(len(encoded))/(1<<20), "snapshot-MiB")
 }
