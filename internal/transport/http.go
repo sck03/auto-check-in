@@ -233,27 +233,3 @@ func (s *HTTPSession) Close() {
 		s.transport.CloseIdleConnections()
 	}
 }
-
-// UserID only accepts an authenticated user response, never arbitrary page text.
-func UserID(body []byte) string {
-	var env struct {
-		Success bool `json:"success"`
-		Data    struct {
-			ID json.RawMessage `json:"id"`
-		} `json:"data"`
-	}
-	if json.Unmarshal(body, &env) != nil || !env.Success || len(env.Data.ID) == 0 {
-		return ""
-	}
-	var value string
-	if json.Unmarshal(env.Data.ID, &value) == nil {
-		return value
-	}
-	var n json.Number
-	if json.Unmarshal(env.Data.ID, &n) == nil {
-		if _, err := n.Int64(); err == nil {
-			return string(n)
-		}
-	}
-	return ""
-}

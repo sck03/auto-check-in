@@ -3,6 +3,7 @@ package browser
 import (
 	"context"
 	_ "embed"
+	"fmt"
 	"net/http"
 	"strconv"
 	"time"
@@ -28,6 +29,41 @@ func (s *Session) request(ctx context.Context, method, path string, body any) (p
 		return out, err
 	}
 	_ = s.refreshUserID(ctx)
+	if err := s.dashboardIdentity(); err != nil {
+		return out, err
+	}
+	// Refresh an observed expired token before a mutation; never replay a POST.
+	if auth := s.dashboardAuth.Load(); auth != nil && s.dashboardToken() == "" {
+		response, recovered, err := s.recoverDashboardAuth(ctx, "")
+		if err != nil || response.Status != 0 {
+			return response, err
+		}
+		if !recovered {
+			return out, fmt.Errorf("New API 会话已过期，请重新登录：%w", port.ErrManualRequired)
+		}
+	}
+	token := s.dashboardToken()
+	out, err := s.fetch(ctx, method, path, body, s.requestHeaders(method, body, token), false)
+	// Only the read-only identity check may be retried, and only once. This also
+	// recovers restored refresh cookies when the SPA's bootstrap was not captured.
+	if err == nil && dashboardUnauthorized(out) && method == http.MethodGet && path == s.site.UserInfoPath {
+		response, recovered, refreshErr := s.recoverDashboardAuth(ctx, token)
+		if refreshErr != nil || response.Status != 0 {
+			return response, refreshErr
+		}
+		if recovered {
+			out, err = s.fetch(ctx, method, path, body, s.requestHeaders(method, body, s.dashboardToken()), false)
+		}
+	}
+	if err == nil && out.Status >= 200 && out.Status < 300 && (path == s.site.UserInfoPath || path == s.site.LoginAPIPath) {
+		if id := transport.UserID(out.Body); id != "" {
+			s.creds.APIUser = id
+		}
+	}
+	return out, err
+}
+
+func (s *Session) requestHeaders(method string, body any, token string) map[string]string {
 	headers := map[string]string{"Accept": "application/json", "X-Requested-With": "XMLHttpRequest"}
 	if method == http.MethodGet {
 		headers["Cache-Control"] = "no-store"
@@ -38,12 +74,20 @@ func (s *Session) request(ctx context.Context, method, path string, body any) (p
 	if s.creds.APIUser != "" {
 		headers[s.site.UserHeader] = s.creds.APIUser
 	}
-	if s.creds.Token != "" {
-		headers["Authorization"] = "Bearer " + s.creds.Token
+	if token == "" {
+		token = s.creds.Token
 	}
+	if token != "" {
+		headers["Authorization"] = "Bearer " + token
+	}
+	return headers
+}
+
+func (s *Session) fetch(ctx context.Context, method, path string, body any, headers map[string]string, authRefresh bool) (port.Response, error) {
+	var out port.Response
 	s.requestID++
 	requestID := strconv.FormatUint(s.requestID, 10)
-	args := map[string]any{"id": requestID, "origin": s.site.BaseURL, "path": path, "method": method, "headers": headers, "body": body, "limit": transport.ResponseBodyLimit}
+	args := map[string]any{"id": requestID, "origin": s.site.BaseURL, "path": path, "method": method, "headers": headers, "body": body, "limit": transport.ResponseBodyLimit, "authRefresh": authRefresh}
 	expression := "(" + requestScript + ")(" + jsonJS(args) + ")"
 	var value struct {
 		Status     int    `json:"status"`
@@ -71,10 +115,5 @@ func (s *Session) request(ctx context.Context, method, path string, body any) (p
 		return out, s.loginDiagnostic(ctx, "请求 "+method+" "+path+" 时未找到本站页面，请完成授权并返回站点")
 	}
 	out = port.Response{Status: value.Status, Body: []byte(value.Body), RetryAfterSeconds: transport.ParseRetryAfter(value.RetryAfter, time.Now())}
-	if path == s.site.UserInfoPath || path == s.site.LoginAPIPath {
-		if id := transport.UserID(out.Body); id != "" {
-			s.creds.APIUser = id
-		}
-	}
 	return out, nil
 }

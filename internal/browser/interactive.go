@@ -59,7 +59,7 @@ func (f *Factory) allocateSession(ctx context.Context, site domain.Site, c domai
 	}
 	stop := context.AfterFunc(ctx, cancel)
 	s := &Session{ctx: browserCtx, cancel: func() { stop(); cancel() }, site: site, creds: c, expectedUser: c.APIUser,
-		nativeWindow: visible, browserToken: c.Storage[site.BaseURL]["userToken"] != "", loginResponses: make(chan port.Response, 8)}
+		nativeWindow: visible, browserToken: c.Storage[site.BaseURL]["userToken"] != "", loginResponses: make(chan port.Response, 8), responseReaders: make(chan struct{}, 4)}
 	s.cleanup = func() {
 		cleanup()
 		if visible {

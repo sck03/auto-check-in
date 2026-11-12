@@ -19,12 +19,9 @@ import (
 func verifyLoginSession(ctx context.Context, entry *loginSession) (domain.Credentials, error) {
 	until := time.Now().Add(2 * time.Second)
 	for {
-		c, err := loginSnapshot(ctx, entry)
-		if err != nil {
-			return c, err
-		}
+		c := entry.creds
 		if entry.site.Adapter == "browser" || entry.site.Adapter == "agentrouter" && entry.session.ConfirmedLogin(ctx) {
-			return c, nil
+			return loginSnapshot(ctx, entry)
 		}
 		response, err := entry.session.Request(ctx, http.MethodGet, entry.site.UserInfoPath, nil)
 		if err != nil {
@@ -57,6 +54,8 @@ func verifyLoginSession(ctx context.Context, entry *loginSession) (domain.Creden
 		} else if !provider.Authenticated(response, entry.expectedUser) {
 			return c, fmt.Errorf("登录身份与此账号不符或缺少用户 ID，原会话未更新；请确认账号后重新登录")
 		}
+		// Verify before copying cookies/storage. New API keeps its identity in
+		// memory, and /self may first need to recover a refresh-cookie session.
 		c, err = loginSnapshot(ctx, entry)
 		if err == nil && entry.site.Adapter != "x666" && !provider.Authenticated(response, c.APIUser) {
 			return c, fmt.Errorf("验证响应与浏览器快照的用户身份不符，原会话未更新")

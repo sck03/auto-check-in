@@ -98,25 +98,27 @@ func findBrowser() string {
 func FindExecutable() string { return findBrowser() }
 
 type Session struct {
-	ctx            context.Context
-	cancel         context.CancelFunc
-	cleanup        func()
-	closeOnce      sync.Once
-	mu             sync.Mutex
-	inputMu        sync.Mutex
-	tabMu          sync.RWMutex
-	tabs           map[target.ID]*sessionTab
-	tabOrder       []target.ID
-	activeTab      target.ID
-	nativeWindow   bool
-	site           domain.Site
-	creds          domain.Credentials
-	expectedUser   string
-	browserToken   bool
-	pagePrepared   bool
-	loginResponses chan port.Response
-	confirmedUser  atomic.Pointer[string]
-	requestID      uint64 // Protected by mu; canceled fetches can outlive the CDP await.
+	ctx             context.Context
+	cancel          context.CancelFunc
+	cleanup         func()
+	closeOnce       sync.Once
+	mu              sync.Mutex
+	inputMu         sync.Mutex
+	tabMu           sync.RWMutex
+	tabs            map[target.ID]*sessionTab
+	tabOrder        []target.ID
+	activeTab       target.ID
+	nativeWindow    bool
+	site            domain.Site
+	creds           domain.Credentials
+	expectedUser    string
+	browserToken    bool
+	pagePrepared    bool
+	loginResponses  chan port.Response
+	responseReaders chan struct{} // Bounded across all tabs in this account.
+	confirmedUser   atomic.Pointer[string]
+	dashboardAuth   atomic.Pointer[transport.DashboardAuth]
+	requestID       uint64 // Protected by mu; canceled fetches can outlive the CDP await.
 }
 
 func (f *Factory) Open(ctx context.Context, site domain.Site, c domain.Credentials) (port.Session, error) {
@@ -308,6 +310,7 @@ func (s *Session) restore(ctx context.Context) (page.ScriptIdentifier, error) {
 
 func (s *Session) listenLoginResponses(tab context.Context) {
 	loginAPI, _ := url.Parse(s.site.LoginAPIPath)
+	base, _ := url.Parse(s.site.BaseURL)
 	events := chromedp.Events(tab, network.ResponseReceived)
 	go func() {
 		for ev, err := range events {
@@ -318,14 +321,22 @@ func (s *Session) listenLoginResponses(tab context.Context) {
 			if err != nil {
 				continue
 			}
-			base, _ := url.Parse(s.site.BaseURL)
 			if u.Scheme != base.Scheme || u.Host != base.Host {
 				continue
 			}
-			if u.Path != loginAPI.Path && u.Path != "/api/oauth/github" && u.Path != "/api/oauth/linuxdo" {
+			refresh := u.Path == transport.DashboardRefreshPath
+			if !refresh && u.Path != loginAPI.Path && u.Path != "/api/oauth/github" && u.Path != "/api/oauth/linuxdo" {
 				continue
 			}
-			go func(id network.RequestID, status int) {
+			select {
+			case s.responseReaders <- struct{}{}:
+			default:
+				// A slow or noisy page must not create unbounded body readers.
+				// Identity checks can recover a missed login response later.
+				continue
+			}
+			go func(id network.RequestID, status int, refresh bool) {
+				defer func() { <-s.responseReaders }()
 				ctx, cancel := context.WithTimeout(tab, 5*time.Second)
 				defer cancel()
 				// ResponseReceived precedes body completion. Retry this read-only
@@ -342,6 +353,13 @@ func (s *Session) listenLoginResponses(tab context.Context) {
 							id := ""
 							if status >= 200 && status < 300 {
 								id = transport.UserID(body)
+								if auth := transport.ParseDashboardAuth(body); auth != nil {
+									s.dashboardAuth.Store(auth)
+								}
+							}
+							// Session refresh is not a newly submitted login.
+							if refresh {
+								return
 							}
 							s.confirmedUser.Store(&id)
 							select {
@@ -357,7 +375,7 @@ func (s *Session) listenLoginResponses(tab context.Context) {
 					case <-time.After(100 * time.Millisecond):
 					}
 				}
-			}(ev.RequestID, int(ev.Response.Status))
+			}(ev.RequestID, int(ev.Response.Status), refresh)
 		}
 	}()
 }
@@ -366,6 +384,9 @@ func (s *Session) listenLoginResponses(tab context.Context) {
 var storageScript string
 
 func (s *Session) refreshUserID(ctx context.Context) error {
+	if s.dashboardAuth.Load() != nil {
+		return s.dashboardIdentity()
+	}
 	if s.site.Adapter == "x666" {
 		var token string
 		err := s.runSite(ctx, cdpEvaluate("location.origin==="+jsonJS(s.site.BaseURL)+" ? localStorage.getItem('userToken')||'' : ''", &token))

@@ -59,6 +59,9 @@ document.querySelector('button').onclick=async()=>{const r=await fetch('/api/use
 	if r.Status != domain.AlreadyDone || fixture.Count("login:delayed") != 1 || fixture.Count("checkin:delayed") != 1 {
 		t.Fatalf("saved session was not reused: %+v", r)
 	}
+	if fixture.Count("path:/api/user/auth/refresh") != 0 {
+		t.Fatal("legacy New API received a modern refresh request")
+	}
 }
 
 func TestMintCapturesAndRestoresRewardToken(t *testing.T) {

@@ -14,6 +14,7 @@ async (a) => {
   const controller = new AbortController();
   requests.pending.set(a.id, controller);
   try {
+    const send = async () => {
     const response = await fetch(a.path, {
       method: a.method, headers: a.headers, credentials: 'include', cache: 'no-store',
       redirect: 'error', body: a.body === null ? undefined : JSON.stringify(a.body),
@@ -41,6 +42,10 @@ async (a) => {
     }
     return {status: response.status, body: chunks.join('') + decoder.decode(),
       retryAfter: response.headers.get('Retry-After') || ''};
+    };
+    return await (a.authRefresh && navigator.locks
+      ? navigator.locks.request('new-api:auth-refresh', {mode: 'exclusive', signal: controller.signal}, send)
+      : send());
   } finally {
     requests.pending.delete(a.id);
     if (!requests.pending.size && !requests.canceled) delete globalThis[key];

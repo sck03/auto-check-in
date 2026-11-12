@@ -37,7 +37,7 @@ func TestSaveLoginWaitsOnlyForReadOnlySessionSettlement(t *testing.T) {
 		session := &settlingLoginSession{}
 		entry := &loginSession{session: session, site: domain.Templates()[2].Site, expectedUser: "1"}
 		c, err := verifyLoginSession(context.Background(), entry)
-		if err != nil || c.APIUser != "1" || session.reads != 3 || session.snapshots < 3 {
+		if err != nil || c.APIUser != "1" || session.reads != 3 || session.snapshots != 1 {
 			t.Fatal("login did not settle", err)
 		}
 	})

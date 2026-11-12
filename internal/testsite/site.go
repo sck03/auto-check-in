@@ -33,6 +33,7 @@ func (s *Site) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.Calls["path:"+r.URL.Path]++
 	w.Header().Set("Content-Type", "application/json")
 	write := func(value any) { _ = json.NewEncoder(w).Encode(value) }
 	if r.URL.Path == "/api/user/login" {
