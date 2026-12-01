@@ -38,6 +38,7 @@ func (s *Site) Validate(allowHTTP bool) error {
 	if s.Adapter == "browser" && s.Transport != "browser" {
 		return fmt.Errorf("网页按钮签到需要浏览器执行方式")
 	}
+	s.Normalize()
 	for _, p := range []string{s.LoginPath, s.LoginAPIPath, s.CheckInPath, s.UserInfoPath} {
 		if p != "" {
 			if err := ValidatePath(p); err != nil {
@@ -48,7 +49,7 @@ func (s *Site) Validate(allowHTTP bool) error {
 	if s.LoginPath == "" || s.LoginAPIPath == "" || s.UserInfoPath == "" {
 		return fmt.Errorf("登录页面、登录接口和用户信息路径不能为空")
 	}
-	if s.Adapter != "agentrouter" && s.Adapter != "anyrouter" && s.CheckInPath == "" {
+	if s.Adapter != "agentrouter" && s.CheckInPath == "" {
 		return fmt.Errorf("签到路径不能为空")
 	}
 	if !headerName.MatchString(s.UserHeader) {

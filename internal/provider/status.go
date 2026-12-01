@@ -35,6 +35,9 @@ func readCheckInStatus(ctx context.Context, session port.Session, site domain.Si
 		payload, decodeErr := Decode(response.Body)
 		if decodeErr == nil && payload["success"] == true {
 			data := dataObject(payload)
+			if enabled, ok := data["enabled"].(bool); ok && !enabled {
+				return false, &domain.Result{Status: domain.NeedsAttention, Message: "站点未开启签到功能，未提交签到", Evidence: "checkin_disabled", Stage: "status_check"}
+			}
 			if checked, ok := data["checked_in"].(bool); ok {
 				return checked, nil
 			}
@@ -58,6 +61,11 @@ func readCheckInStatus(ctx context.Context, session port.Session, site domain.Si
 }
 
 func confirmedCheckIn(ctx context.Context, session port.Session, site domain.Site) bool {
+	if ctx.Err() != nil {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
 	done, problem := readCheckInStatus(ctx, session, site)
 	return done && problem == nil
 }

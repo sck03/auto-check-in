@@ -38,6 +38,8 @@
 
 `GET /templates` 返回四种模板，显示名称统一读取 `site.name`：`anyrouter`（AnyRouter）、`agentrouter`（AgentRouter）、`x666`（薄荷 API）、`newapi`（New API（通用））。前三种为专用站点，后一种为通用模板。
 
+AnyRouter 模板默认 `checkin_path=/api/user/checkin`、`transport=browser`，执行 GET 今日状态和一次 POST 签到。历史空路径在启动、校验和恢复时归一化，显式自定义路径保持不变。启动更新配置会递增站点 `version`；修改前应重新读取站点。旧版 `authenticated_visit` 记录仍可查询，但不再阻止当天真正签到。`checkin_disabled` 表示站点关闭签到，`invalid_config` 表示签到路径无效，两者均未提交请求。
+
 `template_id` 必填并保存所选模板，`adapter` 决定签到方式，`transport` 决定 HTTP 或浏览器执行。通用模板允许 `adapter=newapi`（接口签到，含 WONG）和 `adapter=browser`（网页按钮签到，必须 `transport=browser`）；专用模板只允许对应适配器。网页签到的 `selectors.checkin` 留空时自动识别常见按钮；`selectors.success` / `selectors.already` 均留空时识别明确签到提示，填写其中任一项后仅使用配置的结果标识。多个按钮候选或无效 CSS 返回需要处理；点击后缺少结果返回 `unverified`。不匹配、空模板、已移除的 `wong` / `browser` 模板均拒绝保存。不再接受无用的 `logout_path` 字段。
 
 数据库版本为 6，支持新建、同版本重开及 v5 事务升级；更早或更高未知版本拒绝打开。备份信封与内容格式仍为 v1，账号增加可选的运行状态 `retry_not_before`；旧 v1 备份可恢复，仍有效的限流也会从结束记录恢复。该字段不属于账号写入补丁。

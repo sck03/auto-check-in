@@ -54,7 +54,7 @@ func Open(path string, vault *security.Vault) (*Store, error) {
 	db.SetMaxIdleConns(1)
 	s := &Store{db: db, vault: vault}
 	if err = s.initialize(); err == nil {
-		err = s.normalizeOrigins()
+		err = s.normalizeSites()
 	}
 	if err != nil {
 		_ = db.Close()

@@ -219,9 +219,7 @@ async function remove() {
             ><label>登录接口<input v-model="form.login_api_path" required /></label>
             <label
               >{{ form.adapter === 'browser' ? '签到页面' : '签到接口'
-              }}<input
-                v-model="form.checkin_path"
-                :disabled="['agentrouter', 'anyrouter'].includes(form.adapter)"
+              }}<input v-model="form.checkin_path" :disabled="form.adapter === 'agentrouter'"
             /></label>
             <label>用户信息接口<input v-model="form.user_info_path" required /></label
             ><label>用户 ID 请求头<input v-model="form.user_header" required /></label>

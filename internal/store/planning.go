@@ -13,7 +13,7 @@ import (
 func dailyAttempts(ctx context.Context, q queryer, id string, now time.Time) (int, error) {
 	start, end := domain.DayBounds(now)
 	var count int
-	err := q.QueryRowContext(ctx, "SELECT COUNT(*) FROM runs WHERE account_id=? AND action='checkin' AND started_at>=? AND started_at<? AND COALESCE(json_extract(result,'$.evidence'),'')<>'before_reset'", id, millis(start), millis(end)).Scan(&count)
+	err := q.QueryRowContext(ctx, "SELECT COUNT(*) FROM runs WHERE account_id=? AND action='checkin' AND started_at>=? AND started_at<? AND COALESCE(json_extract(result,'$.evidence'),'') NOT IN ('before_reset','authenticated_visit')", id, millis(start), millis(end)).Scan(&count)
 	return count, err
 }
 

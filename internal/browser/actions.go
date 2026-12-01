@@ -6,7 +6,6 @@ import (
 	"math"
 	"time"
 
-	"auto-check-in/internal/domain"
 	"auto-check-in/internal/port"
 	"auto-check-in/internal/transport"
 	"github.com/chromedp/cdproto/cdp"
@@ -148,15 +147,6 @@ return (reason?reason+'；':'')+'当前页面 '+location.origin+location.pathnam
 	defer cancel()
 	_ = s.run(op, cdpEvaluate(expr, &detail))
 	return fmt.Errorf("%s；%s：%w", fallback, detail, port.ErrManualRequired)
-}
-
-func (s *Session) Visit(ctx context.Context, path string) error {
-	if err := domain.ValidatePath(path); err != nil {
-		return err
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.runSite(ctx, cdpNavigateDOMReady(s.site.BaseURL+path))
 }
 
 func (s *Session) Screenshot(ctx context.Context) ([]byte, error) {

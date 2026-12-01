@@ -22,7 +22,7 @@
 }
 ```
 
-这个片段说明关键字段；完整创建请求应以 `GET /api/v1/templates` 返回的 `site` 为基底。不需要改动调度和数据库。不同衍生站可能使用不同协议：AnyRouter 通过访问已登录页面签到，AgentRouter 通过重新登录签到，两者均不调用签到接口。
+这个片段说明关键字段；完整创建请求应以 `GET /api/v1/templates` 返回的 `site` 为基底。不需要改动调度和数据库。AnyRouter 自 1.0.11 起与普通 New API 共用 `/api/user/checkin` 状态查询及主动提交；AgentRouter 仍通过重新登录签到。新增同协议站点优先复用现有适配器，仅新增模板配置；只有不同协议才新增执行函数。
 
 HTTP 模式使用独立 Cookie jar，生产入口通过 `transport.NewFactory` 共享有界连接池，退出时由 bootstrap 关闭。不要将凭据或 Cookie jar 放入共享 Transport。浏览器模式在当前账号的隔离上下文里执行同源请求；验证码和风控仍由站点决定。
 

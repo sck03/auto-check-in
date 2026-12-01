@@ -158,6 +158,7 @@ func (s *Store) Restore(ctx context.Context, b domain.Backup) error {
 		return err
 	}
 	for _, site := range b.Sites {
+		site.Normalize()
 		if _, err = tx.ExecContext(ctx, "INSERT INTO sites(id,config) VALUES(?,?)", site.ID, jsonText(site)); err != nil {
 			return mapError(err)
 		}
@@ -192,6 +193,9 @@ func (s *Store) Restore(ctx context.Context, b domain.Backup) error {
 	// Older v1 archives have no account cooldown field. Recover any live limits
 	// from their terminal records without weakening a newer explicit deadline.
 	if err = recoverCooldowns(tx, time.Now().UTC()); err != nil {
+		return err
+	}
+	if err = resetLegacyVisits(ctx, tx, time.Now().UTC()); err != nil {
 		return err
 	}
 	b.Settings.Version = 1

@@ -5,9 +5,7 @@ import (
 	"auto-check-in/internal/port"
 	"context"
 	"errors"
-	"fmt"
 	"maps"
-	"time"
 )
 
 type Adapter struct {
@@ -18,7 +16,7 @@ type Registry map[string]Adapter
 
 var defaultRegistry = Registry{
 	"newapi":      {CheckIn: apiCheckIn},
-	"anyrouter":   {CheckIn: visitCheckIn},
+	"anyrouter":   {CheckIn: apiCheckIn},
 	"x666":        {CheckIn: mintCheckIn},
 	"agentrouter": {RequiresFreshLogin: true, CheckIn: loginCheckIn},
 	"browser":     {CheckIn: pageCheckIn},
@@ -36,54 +34,21 @@ func pageCheckIn(ctx context.Context, session port.Session, _ domain.Site, _ por
 	return session.PageCheckIn(ctx)
 }
 
-func visitCheckIn(ctx context.Context, session port.Session, site domain.Site, _ port.Response) (domain.Result, error) {
-	if browser, ok := session.(interface {
-		Visit(context.Context, string) error
-	}); ok {
-		if err := browser.Visit(ctx, "/console"); err != nil {
-			return domain.Result{}, fmt.Errorf("打开已登录页面：%w", err)
-		}
-	} else {
-		resp, err := session.Request(ctx, "GET", "/", nil)
-		if err != nil {
-			return domain.Result{}, err
-		}
-		if f := HTTPFailure(resp); f != nil {
-			return *f, nil
-		}
-	}
-	resp, err := session.Request(ctx, "GET", site.UserInfoPath, nil)
-	if err != nil {
-		return domain.Result{}, err
-	}
-	if f := HTTPFailure(resp); f != nil {
-		return *f, nil
-	}
-	if !Authenticated(resp, "") {
-		return domain.Result{Status: domain.NeedsAttention, Message: "访问页面后未确认登录身份：" + responseMessage(resp, "请重新登录"), Evidence: "session_invalid", Advice: "完成浏览器登录并保存会话后重试。"}, nil
-	}
-	return domain.Result{Status: domain.Succeeded, Message: "已访问登录页面并确认用户身份，按 AnyRouter 08:00 后访问规则完成签到", Evidence: "authenticated_visit", BalanceAfter: Balance(resp)}, nil
-}
-
 func apiCheckIn(ctx context.Context, session port.Session, site domain.Site, _ port.Response) (domain.Result, error) {
-	if site.Adapter == "newapi" {
-		done, problem := readCheckInStatus(ctx, session, site)
-		if problem != nil {
-			return *problem, nil
-		}
-		if done {
-			return domain.Result{Status: domain.AlreadyDone, Message: "签到状态接口确认今日已签到", Evidence: "status_api"}, nil
-		}
+	if err := domain.ValidatePath(site.CheckInPath); err != nil {
+		return domain.Result{Status: domain.NeedsAttention, Message: "签到接口路径无效，请检查站点配置", Evidence: "invalid_config"}, nil
+	}
+	done, problem := readCheckInStatus(ctx, session, site)
+	if problem != nil {
+		return *problem, nil
+	}
+	if done {
+		return domain.Result{Status: domain.AlreadyDone, Message: "签到状态接口确认今日已签到", Evidence: "status_api"}, nil
 	}
 	response, err := session.Request(ctx, "POST", site.CheckInPath, map[string]any{})
 	if err != nil {
-		if errors.Is(err, port.ErrUncertain) && site.Adapter == "newapi" && ctx.Err() == nil {
-			verifyCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-			confirmed := confirmedCheckIn(verifyCtx, session, site)
-			cancel()
-			if confirmed {
-				return domain.Result{Status: domain.AlreadyDone, Message: "响应丢失后，状态接口确认今日已签到", Evidence: "status_api"}, nil
-			}
+		if errors.Is(err, port.ErrUncertain) && confirmedCheckIn(ctx, session, site) {
+			return domain.Result{Status: domain.AlreadyDone, Message: "响应丢失后，状态接口确认今日已签到", Evidence: "status_api"}, nil
 		}
 		return domain.Result{}, err
 	}

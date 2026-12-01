@@ -29,33 +29,38 @@ func TestStatusFailuresNeverSubmitCheckIn(t *testing.T) {
 		{"malformed", `not JSON`, domain.NeedsAttention, 200, 0},
 		{"not checked", `{"success":true,"data":{"checked_in":false}}`, domain.Succeeded, 200, 1},
 		{"checked", `{"success":true,"data":{"checked_in":true}}`, domain.AlreadyDone, 200, 0},
+		{"modern checked", `{"success":true,"data":{"enabled":true,"stats":{"checked_in_today":true}}}`, domain.AlreadyDone, 200, 0},
+		{"disabled", `{"success":true,"data":{"enabled":false,"stats":{"checked_in_today":false}}}`, domain.NeedsAttention, 200, 0},
 		{"legacy GET", `{}`, domain.Succeeded, 405, 1},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			var posts atomic.Int32
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path == "/api/user/self" {
-					fmt.Fprint(w, `{"success":true,"data":{"id":1}}`)
-				} else if r.Method == http.MethodGet {
-					w.Header().Set("Retry-After", "900")
-					w.WriteHeader(tc.code)
-					fmt.Fprint(w, tc.body)
-				} else {
-					posts.Add(1)
-					fmt.Fprint(w, `{"success":true}`)
+		for _, adapter := range []string{"newapi", "anyrouter"} {
+			t.Run(adapter+"/"+tc.name, func(t *testing.T) {
+				var posts atomic.Int32
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Path == "/api/user/self" {
+						fmt.Fprint(w, `{"success":true,"data":{"id":1}}`)
+					} else if r.Method == http.MethodGet {
+						w.Header().Set("Retry-After", "900")
+						w.WriteHeader(tc.code)
+						fmt.Fprint(w, tc.body)
+					} else {
+						posts.Add(1)
+						fmt.Fprint(w, `{"success":true}`)
+					}
+				}))
+				defer server.Close()
+				template, _ := domain.TemplateByID(adapter)
+				site := template.Site
+				site.BaseURL, site.Transport = server.URL, "http"
+				result, _ := (&Runner{Factory: transport.Factory{}, Now: afterReset}).Execute(context.Background(), site, domain.Credentials{Method: "cookie"})
+				if result.Status != tc.status || int(posts.Load()) != tc.posts {
+					t.Fatalf("result=%+v posts=%d want=%d", result, posts.Load(), tc.posts)
 				}
-			}))
-			defer server.Close()
-			site := domain.Templates()[2].Site
-			site.BaseURL = server.URL
-			result, _ := (&Runner{Factory: transport.Factory{}}).Execute(context.Background(), site, domain.Credentials{Method: "cookie"})
-			if result.Status != tc.status || int(posts.Load()) != tc.posts {
-				t.Fatalf("result=%+v posts=%d want=%d", result, posts.Load(), tc.posts)
-			}
-			if tc.code == 429 && (!result.Retryable || result.RetryAfterSeconds != 900 || result.Stage != "status_check") {
-				t.Fatalf("lost rate limit details: %+v", result)
-			}
-		})
+				if tc.code == 429 && (!result.Retryable || result.RetryAfterSeconds != 900 || result.Stage != "status_check") {
+					t.Fatalf("lost rate limit details: %+v", result)
+				}
+			})
+		}
 	}
 }
 

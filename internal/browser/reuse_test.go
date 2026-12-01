@@ -21,7 +21,7 @@ func TestSavedOAuthSessionReuseAndExpiry(t *testing.T) {
 	for _, adapter := range []string{"anyrouter", "newapi"} {
 		for _, expired := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/expired=%v", adapter, expired), func(t *testing.T) {
-				var logins atomic.Int32
+				var logins, checkins atomic.Int32
 				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					switch r.URL.Path {
 					case "/login":
@@ -47,6 +47,7 @@ func TestSavedOAuthSessionReuseAndExpiry(t *testing.T) {
 						if r.Method == http.MethodGet {
 							fmt.Fprint(w, `{"success":true,"data":{"checked_in":false}}`)
 						} else {
+							checkins.Add(1)
 							fmt.Fprint(w, `{"success":true}`)
 						}
 					default:
@@ -68,7 +69,7 @@ func TestSavedOAuthSessionReuseAndExpiry(t *testing.T) {
 				if expired {
 					want = 1
 				}
-				if !result.Complete() || saved == nil || logins.Load() != want {
+				if !result.Complete() || saved == nil || logins.Load() != want || checkins.Load() != 1 {
 					t.Fatalf("saved session handling: result=%+v logins=%d want=%d", result, logins.Load(), want)
 				}
 			})

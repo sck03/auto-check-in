@@ -70,3 +70,34 @@ func TestPageCheckInAllowsAutomaticRecognitionWithBrowser(t *testing.T) {
 		t.Fatal("automatic page recognition was rejected", err)
 	}
 }
+
+func TestLegacyAnyRouterDefaultsAreNormalized(t *testing.T) {
+	template, _ := TemplateByID("anyrouter")
+	for _, path := range []string{"", "/api/user/checkin", "/custom/checkin"} {
+		site := template.Site
+		site.CheckInPath = path
+		if err := site.Validate(false); err != nil {
+			t.Fatal(err)
+		}
+		want := path
+		if want == "" {
+			want = "/api/user/checkin"
+		}
+		if site.CheckInPath != want {
+			t.Fatalf("path %q normalized to %q", path, site.CheckInPath)
+		}
+		normalized := site
+		site.Normalize()
+		if site != normalized {
+			t.Fatal("normalization is not idempotent")
+		}
+	}
+	for _, id := range []string{"newapi", "x666"} {
+		template, _ := TemplateByID(id)
+		site := template.Site
+		site.BaseURL, site.CheckInPath = "https://example.test", ""
+		if site.Validate(false) == nil {
+			t.Fatalf("%s accepted missing path", id)
+		}
+	}
+}

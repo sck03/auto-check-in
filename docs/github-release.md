@@ -76,4 +76,4 @@ Windows 解压 ZIP 后运行 AutoCheckIn.exe。发布包未进行代码签名。
 | docker/build-push-action | v7.4.0 |
 | softprops/action-gh-release | v3.0.3 |
 
-构建工具链为 Go 1.27.3、Node 24.18.0 LTS、GoVersionInfo 1.7.0。依赖与 Actions 更新应重新核对稳定发布、更新固定版本/提交并运行验证，不使用漂移的 `@main` 或未经确认的预发布版本。
+构建工具链为 Go 1.27.4、Node 24.18.0 LTS、GoVersionInfo 1.7.0。2026-11-12 的 Verify 在 `Check reachable Go vulnerabilities` 因 GO-2026-6859 失败，Go 官方标明 1.27.4 修复；1.0.11 同步更新 go.mod、Verify、Release 和 Docker，继续保留漏洞门禁。依赖与 Actions 更新应重新核对稳定发布、更新固定版本/提交并运行验证，不使用漂移的 `@main` 或未经确认的预发布版本。

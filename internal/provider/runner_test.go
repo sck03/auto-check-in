@@ -76,14 +76,12 @@ func TestProviderRulesAndSessionReuse(t *testing.T) {
 			} else if calls["POST /api/user/login"] != 0 {
 				t.Fatal("valid saved session should not log in again")
 			}
-			if adapter == "newapi" && calls["POST /api/user/checkin"] != 1 {
-				t.Fatal("ordinary New API must actually check in")
-			}
-			if adapter != "newapi" && calls["POST /api/user/checkin"] != 0 {
-				t.Fatal("visit/login sites must not submit a check-in request")
-			}
-			if adapter == "anyrouter" && (calls["GET /"] != 1 || r.Evidence != "authenticated_visit") {
-				t.Fatalf("AnyRouter must visit and verify: %+v %+v", calls, r)
+			if adapter == "agentrouter" {
+				if calls["POST /api/user/checkin"] != 0 {
+					t.Fatal("AgentRouter must only log in")
+				}
+			} else if calls["GET /api/user/checkin"] != 1 || calls["POST /api/user/checkin"] != 1 || calls["GET /"] != 0 || r.Evidence != "provider_acknowledgement" {
+				t.Fatalf("New API and AnyRouter must check status and submit exactly once: %+v %+v", calls, r)
 			}
 		})
 	}

@@ -25,7 +25,7 @@ func (s *expiringSession) Request(ctx context.Context, method, _ string, _ any) 
 }
 
 func TestDeadlineDoesNotStartAnotherSiteRequest(t *testing.T) {
-	for _, id := range []string{"newapi", "x666"} {
+	for _, id := range []string{"newapi", "anyrouter", "x666"} {
 		template, _ := domain.TemplateByID(id)
 		site := template.Site
 		t.Run(site.Adapter, func(t *testing.T) {
