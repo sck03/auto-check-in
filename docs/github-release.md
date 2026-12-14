@@ -56,6 +56,6 @@ Windows 解压 ZIP 后运行 AutoCheckIn.exe。发布包未进行代码签名。
 
 ## 本地构建
 
-Windows 下运行 `./scripts/build.ps1`，也可通过 `-Go` 指定 Go 可执行文件。脚本校验版本，使用 npm 锁文件重建界面，执行 Go 测试、静态检查、Windows 资源生成和两个目标平台的打包。`-SkipTests` 仅跳过 Go 测试与静态检查。
+Windows 下运行 `./scripts/build.ps1`。脚本优先使用 `-Go` 指定的可执行文件，否则从 PATH 查找，找不到时使用用户目录 `sdk/go1.x.y/bin/go.exe` 中版本最高的正式版。项目工具链由 `go.mod` 指定，仓库无需另存一份 Go SDK。脚本校验版本，使用 npm 锁文件重建界面，执行 Go 测试、静态检查、Windows 资源生成和两个目标平台的打包。`-SkipTests` 仅跳过 Go 测试与静态检查。
 
 `dist/` 根目录保留本地验收用的两个 Windows 程序、两个分发包和 `SHA256SUMS.txt`。Linux 程序和归档说明共用唯一的临时目录，在构建结束后清除。分发前核对校验和与清单，避免误发数据目录。GitHub 发布只收集归档和校验和。

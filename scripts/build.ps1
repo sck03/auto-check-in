@@ -10,11 +10,16 @@ $sourceVersion = [IO.File]::ReadAllText((Join-Path $projectRoot 'internal/buildi
 if (-not $Version) { $Version = $sourceVersion }
 if ($Version -ne $sourceVersion) { throw 'Update internal/buildinfo/VERSION before building a new release version.' }
 if (-not $Go) {
-    $goCommand = Get-Command go -ErrorAction SilentlyContinue
-    if ($goCommand) { $Go = $goCommand.Source }
-    else { $Go = Join-Path $projectRoot '.tools/go/bin/go.exe' }
+    $Go = (Get-Command go -CommandType Application -ErrorAction SilentlyContinue).Source
 }
-if (-not (Test-Path -LiteralPath $Go)) { throw 'Install Go 1.27.5 or supply -Go with its full path.' }
+if (-not $Go) {
+    # Reuse a user-installed SDK as the launcher; go.mod selects the project toolchain.
+    $Go = Get-ChildItem -Path "$HOME/sdk/go1.*/bin/go.exe" -File -ErrorAction SilentlyContinue |
+        Where-Object { $_.Directory.Parent.Name -match '^go1\.\d+\.\d+$' } |
+        Sort-Object { [version]$_.Directory.Parent.Name.Substring(2) } -Descending |
+        Select-Object -First 1 -ExpandProperty FullName
+}
+if (-not $Go -or -not (Test-Path -LiteralPath $Go -PathType Leaf)) { throw 'Install Go 1.27.5 or supply -Go with its full path.' }
 function Invoke-Checked([string]$Program, [string[]]$Arguments) {
     & $Program @Arguments
     if ($LASTEXITCODE -ne 0) { throw "Command failed: $Program (exit $LASTEXITCODE)" }
