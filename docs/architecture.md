@@ -4,7 +4,7 @@
 
 ## 技术决策
 
-Go 1.27.4 负责 API、调度、SQLite 和站点适配；Vue 3 + TypeScript 负责界面；标准 Chromium 由 chromedp 驱动。Windows 采用 Edge/Chrome 独立应用窗口和 Go 原生托盘，Docker 直接提供网页。2026-12-01 升级 Go 1.27.4，修复标准库 GO-2026-6859；此前 1.27.3 已修复 GO-2026-6809。go.mod 的 1.27.0 是语言最低版本，实际构建工具链为 1.27.4。
+Go 负责 API、调度、SQLite 和站点适配。Vue 3 与 TypeScript 负责界面，chromedp 驱动标准 Chromium。Windows 采用 Edge/Chrome 独立应用窗口和 Go 原生托盘，Docker 直接提供网页。`go.mod` 声明的语言版本为 1.27.0，构建工具链为 1.27.5。CI、Docker 和本地构建应使用相同的安全补丁版本。
 
 原会话提出 Wails 作为候选；本次本机 WebView2 初始化未能可靠验证，因此最终选择已经通过实际窗口测试的 Chromium 应用窗口，避免再引入一套浏览器运行时。桌面壳可以独立替换，不影响账号、调度或站点适配。后台浏览器使用管道；普通可见登录和管理窗口使用独立的非零 loopback 调试端口，并显式配置 remote.WebSocket。
 

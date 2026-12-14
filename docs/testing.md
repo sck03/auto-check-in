@@ -4,7 +4,7 @@
 
 ## 在 Windows 上复现
 
-在仓库根目录执行。准备 Go 1.27.4、Node.js 24.18.0、npm 和 Chrome 或 Edge。`-race` 需要启用 CGO 并能从 PATH 找到兼容的 C 编译器。按实际安装位置调整浏览器路径。
+在仓库根目录执行。准备 Go 1.27.5、Node.js 24.18.0、npm 和 Chrome 或 Edge。`-race` 需要启用 CGO 并能从 PATH 找到兼容的 C 编译器。按实际安装位置调整浏览器路径。
 
 ```powershell
 npm --prefix web ci

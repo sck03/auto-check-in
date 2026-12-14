@@ -21,17 +21,12 @@ func TestFailedPopupAttachmentReleasesPausedPage(t *testing.T) {
 	}
 	for _, canceled := range []bool{false, true} {
 		t.Run(fmt.Sprintf("target_canceled=%v", canceled), func(t *testing.T) {
-			executed := make(chan struct{}, 1)
+			// Observe script execution on the popup itself. A second HTTP request
+			// would also test browser networking after the CDP session detaches.
+			const executed = "Popup script executed"
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path == "/executed" {
-					select {
-					case executed <- struct{}{}:
-					default:
-					}
-					return
-				}
 				w.Header().Set("Content-Type", "text/html; charset=utf-8")
-				fmt.Fprint(w, `<title>Paused popup</title><script>fetch('/executed')</script>`)
+				fmt.Fprintf(w, `<title>Paused popup</title><script>document.title=%q</script>`, executed)
 			}))
 			defer server.Close()
 			factory := New(Config{Executable: os.Getenv("CHECKIN_BROWSER_PATH"), TempDir: t.TempDir(), NoSandbox: os.Getenv("CHECKIN_BROWSER_NO_SANDBOX") == "true"})
@@ -52,25 +47,29 @@ func TestFailedPopupAttachmentReleasesPausedPage(t *testing.T) {
 				t.Fatal(err)
 			}
 			rootTarget := chromedp.FromContext(process.ctx).Target
+			// Target creation can precede auto-attachment. Wait for Chromium to
+			// confirm the actual debugger pause before simulating handler failure.
+			created, stopWaiting := context.WithTimeout(ctx, 5*time.Second)
+			defer stopWaiting()
+			attached := cdp.Events(created, browser, target.AttachedToTarget)
 			_, err = cdp.Call(ctx, rootTarget, runtime.Evaluate, runtime.EvaluateParams{Expression: "setTimeout(()=>window.open(" + jsonJS(server.URL) + "),0)", UserGesture: &yes})
 			if err != nil {
 				t.Fatal(err)
 			}
 			var popup target.ID
-			for until := time.Now().Add(3 * time.Second); time.Now().Before(until) && popup == ""; {
-				pages, err := cdp.Call(ctx, browser, target.GetTargets, target.GetTargetsParams{})
+			for event, err := range attached {
 				if err != nil {
 					t.Fatal(err)
 				}
-				for _, info := range pages.TargetInfos {
-					if info.Type == "page" && info.OpenerID == rootTarget.TargetID {
-						popup = info.TargetID
+				if info := event.TargetInfo; info.Type == "page" && info.OpenerID == rootTarget.TargetID {
+					if !event.WaitingForDebugger {
+						t.Fatal("popup was not paused on creation")
 					}
-				}
-				if popup == "" {
-					time.Sleep(25 * time.Millisecond)
+					popup = info.TargetID
+					break
 				}
 			}
+			stopWaiting()
 			if popup == "" {
 				t.Fatal("popup was not created")
 			}
@@ -81,10 +80,9 @@ func TestFailedPopupAttachmentReleasesPausedPage(t *testing.T) {
 				t.Fatal(err)
 			}
 			watchdog.Stop()
-			select {
-			case <-executed:
-				t.Fatal("popup fixture was not paused before failure cleanup")
-			default:
+			before, err := cdp.Call(ctx, browser, target.GetTargetInfo, target.GetTargetInfoParams{TargetID: popup})
+			if err != nil || before.TargetInfo.Title == executed {
+				t.Fatal("popup fixture was not paused before failure cleanup", err)
 			}
 			tab := &sessionTab{ctx: tabCtx, cancel: closeTab}
 			session := &Session{ctx: process.ctx, tabs: map[target.ID]*sessionTab{popup: tab}}
@@ -106,15 +104,7 @@ func TestFailedPopupAttachmentReleasesPausedPage(t *testing.T) {
 			if len(session.tabs) != 0 {
 				t.Fatal("failed popup remained tracked")
 			}
-			if !canceled {
-				select {
-				case <-executed:
-				case <-time.After(3 * time.Second):
-					t.Fatal("popup remained frozen after its attachment failed")
-				}
-				return
-			}
-			deadline, stop := context.WithTimeout(ctx, 3*time.Second)
+			deadline, stop := context.WithTimeout(ctx, 6*time.Second)
 			defer stop()
 			for {
 				remaining, err := cdp.Call(deadline, browser, target.GetTargets, target.GetTargetsParams{})
@@ -123,14 +113,22 @@ func TestFailedPopupAttachmentReleasesPausedPage(t *testing.T) {
 				}
 				found := false
 				for _, info := range remaining.TargetInfos {
-					found = found || info.TargetID == popup
+					if info.TargetID == popup {
+						found = true
+						if !canceled && info.Title == executed {
+							return
+						}
+					}
 				}
 				if !found {
-					break
+					if !canceled {
+						t.Fatal("cleanup closed a popup with a live handler")
+					}
+					return
 				}
 				select {
 				case <-deadline.Done():
-					t.Fatal("canceled popup remained open and could stay frozen")
+					t.Fatalf("popup did not reach expected state after cleanup (canceled=%v)", canceled)
 				case <-time.After(25 * time.Millisecond):
 				}
 			}
