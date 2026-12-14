@@ -109,6 +109,7 @@ type Repository interface {
 	Accounts(context.Context) ([]domain.Account, error)
 	Account(context.Context, string) (domain.Account, error)
 	Credentials(context.Context, string) (domain.Credentials, error)
+	ApplyAccount(context.Context, domain.Account, *domain.CredentialPatch, time.Time) (domain.Account, error)
 	SaveAccount(context.Context, domain.Account, domain.Credentials, time.Time) (domain.Account, error)
 	DeleteAccount(context.Context, string) error
 	Settings(context.Context) (domain.Settings, error)

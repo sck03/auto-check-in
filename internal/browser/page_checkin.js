@@ -8,7 +8,8 @@
   const actionable = el => !el.matches(':disabled') && !el.closest('[aria-disabled="true"]') &&
     (!el.href || new URL(el.href, location.href).origin === origin);
   const candidates = () => (selectors.checkin ? find(selectors.checkin) : find(controls).filter(el =>
-    /^(签到|立即签到|每日签到|今日签到|点击签到|签到领取奖励|check-?in(now)?|dailycheck-?in)$/.test(label(el))
+    !el.closest('nav,aside,[role="navigation"],a[href]') &&
+    /^(签到|立即签到|每日签到|今日签到|点击签到|签到领取奖励|签到领\d+(\.\d+)?|check-?in(now)?|dailycheck-?in)$/.test(label(el))
   )).filter(actionable);
   const inspect = () => {
     if (location.origin !== origin) return 'foreign';

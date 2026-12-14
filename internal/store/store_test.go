@@ -233,6 +233,18 @@ func TestRecoveryKeepsQueueAndPausesAmbiguousWork(t *testing.T) {
 	if a.LastStatus != domain.Interrupted || a.NextRunAt != nil {
 		t.Fatal(a)
 	}
+	list, err := s.accountsAt(ctx, testNow.Add(time.Minute))
+	if err != nil || len(list) != 2 {
+		t.Fatal(err)
+	}
+	for _, account := range list {
+		if account.ID == a.ID && (!account.Execution.Retry || !account.Execution.Attempted || account.Execution.Blocked != "") {
+			t.Fatal(account.Execution)
+		}
+		if account.ID != a.ID && (account.Execution.Blocked == "" || account.Execution.Attempted) {
+			t.Fatal(account.Execution)
+		}
+	}
 	page, _ := s.Runs(ctx, domain.RunFilter{})
 	counts := map[string]int{}
 	for _, run := range page.Items {

@@ -138,7 +138,8 @@ const evidence: Record<string, string> = {
   persistence_error: '本地结果保存失败，需要核对站点',
   process_recovery: '上次操作中断后恢复',
   recognized_page_state: '识别到明确的页面签到结果',
-  authenticated_visit: '旧版访问记录（不代表新版签到完成）',
+  embedded_checkin: '内嵌签到页已确认',
+  not_eligible: '未满足站点消费条件',
   checkin_disabled: '站点未开启签到',
   invalid_config: '站点配置无效',
   fresh_login: '本次重新登录（AgentRouter 规则）',
@@ -310,6 +311,10 @@ const stages: Record<string, string> = {
       <template v-if="detail.result.http_status">
         <dt>HTTP 状态</dt>
         <dd>{{ detail.result.http_status }}</dd>
+      </template>
+      <template v-if="detail.result.retry_after_seconds">
+        <dt>站点要求等待</dt>
+        <dd>{{ detail.result.retry_after_seconds }} 秒</dd>
       </template>
       <dt>确认依据</dt>
       <dd>

@@ -32,12 +32,12 @@ func clockMinutes(value string) (int, error) {
 	if len(value) != 5 || value[2] != ':' {
 		return 0, fmt.Errorf("时间应为 HH:MM")
 	}
-	h, eh := strconv.Atoi(value[:2])
-	m, em := strconv.Atoi(value[3:])
-	if eh != nil || em != nil || h < 0 || h > 23 || m < 0 || m > 59 {
+	h, eh := strconv.ParseUint(value[:2], 10, 8)
+	m, em := strconv.ParseUint(value[3:], 10, 8)
+	if eh != nil || em != nil || h > 23 || m > 59 {
 		return 0, fmt.Errorf("无效的时间")
 	}
-	return h*60 + m, nil
+	return int(h*60 + m), nil
 }
 func (s Schedule) Validate() error {
 	if s.Timezone != "Asia/Shanghai" {
@@ -63,6 +63,27 @@ func (s Schedule) Validate() error {
 	}
 	return nil
 }
+func (s Schedule) ValidateFor(site Site) error {
+	if err := s.Validate(); err != nil {
+		return err
+	}
+	if t := lookupTemplate(site.TemplateID); t != nil && s.WindowStart < t.Earliest {
+		return fmt.Errorf("该站点的执行窗口不能早于北京时间 %s", t.Earliest)
+	}
+	return nil
+}
+
+// EarliestTime returns zero for templates without a daily start restriction.
+func (s Site) EarliestTime(now time.Time) time.Time {
+	t := lookupTemplate(s.TemplateID)
+	if t == nil || t.Earliest == "" {
+		return time.Time{}
+	}
+	minutes, _ := clockMinutes(t.Earliest)
+	day, _ := DayBounds(now)
+	return day.Add(time.Duration(minutes) * time.Minute)
+}
+
 func DayBounds(now time.Time) (time.Time, time.Time) {
 	local := now.In(scheduleLocation)
 	start := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, scheduleLocation)

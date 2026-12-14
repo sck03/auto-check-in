@@ -10,9 +10,15 @@ import (
 	"auto-check-in/internal/port"
 )
 
-// A nil failure means an explicit false status or a legacy endpoint that does
-// not implement GET (404/405). Failed reads must never authorize a POST.
+// Only an explicit unchecked status authorizes a POST.
 func readCheckInStatus(ctx context.Context, session port.Session, site domain.Site) (bool, *domain.Result) {
+	if site.IsSub2API() {
+		done, problem := subStatus(ctx, session, site)
+		if problem != nil {
+			problem.Stage = "status_check"
+		}
+		return done, problem
+	}
 	path, err := url.Parse(site.CheckInPath)
 	if err != nil {
 		r := failure(err)
@@ -27,23 +33,18 @@ func readCheckInStatus(ctx context.Context, session port.Session, site domain.Si
 	if err != nil {
 		r := failure(err)
 		problem = &r
-	} else if problem = HTTPFailure(response); problem != nil {
-		if (response.Status == http.StatusNotFound || response.Status == http.StatusMethodNotAllowed) && problem.Evidence != "challenge_required" {
-			return false, nil
-		}
-	} else {
+	} else if problem = HTTPFailure(response); problem == nil {
 		payload, decodeErr := Decode(response.Body)
 		if decodeErr == nil && payload["success"] == true {
 			data := dataObject(payload)
 			if enabled, ok := data["enabled"].(bool); ok && !enabled {
 				return false, &domain.Result{Status: domain.NeedsAttention, Message: "站点未开启签到功能，未提交签到", Evidence: "checkin_disabled", Stage: "status_check"}
 			}
-			if checked, ok := data["checked_in"].(bool); ok {
-				return checked, nil
-			}
 			stats, _ := data["stats"].(map[string]any)
-			if checked, ok := stats["checked_in_today"].(bool); ok {
-				return checked, nil
+			checked, hasChecked := data["checked_in"].(bool)
+			today, hasToday := stats["checked_in_today"].(bool)
+			if (hasChecked || hasToday) && !(hasChecked && hasToday && checked != today) {
+				return checked || today, nil
 			}
 		} else if decodeErr == nil && payload["success"] == false {
 			r := Normalize("newapi", response)

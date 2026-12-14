@@ -28,7 +28,9 @@ func (s *Session) request(ctx context.Context, method, path string, body any) (p
 	if err := domain.ValidatePath(path); err != nil {
 		return out, err
 	}
-	_ = s.refreshUserID(ctx)
+	if err := s.refreshUserID(ctx); err != nil && s.site.IsSub2API() {
+		return out, err
+	}
 	if err := s.dashboardIdentity(); err != nil {
 		return out, err
 	}
@@ -46,7 +48,7 @@ func (s *Session) request(ctx context.Context, method, path string, body any) (p
 	out, err := s.fetch(ctx, method, path, body, s.requestHeaders(method, body, token), false)
 	// Only the read-only identity check may be retried, and only once. This also
 	// recovers restored refresh cookies when the SPA's bootstrap was not captured.
-	if err == nil && dashboardUnauthorized(out) && method == http.MethodGet && path == s.site.UserInfoPath {
+	if err == nil && !s.site.IsSub2API() && dashboardUnauthorized(out) && method == http.MethodGet && path == s.site.UserInfoPath {
 		response, recovered, refreshErr := s.recoverDashboardAuth(ctx, token)
 		if refreshErr != nil || response.Status != 0 {
 			return response, refreshErr
@@ -56,8 +58,11 @@ func (s *Session) request(ctx context.Context, method, path string, body any) (p
 		}
 	}
 	if err == nil && out.Status >= 200 && out.Status < 300 && (path == s.site.UserInfoPath || path == s.site.LoginAPIPath) {
-		if id := transport.UserID(out.Body); id != "" {
+		if id := transport.SiteUserID(s.site, out.Body); id != "" {
 			s.creds.APIUser = id
+			if s.site.IsSub2API() {
+				s.browserToken = true
+			}
 		}
 	}
 	return out, err
@@ -71,7 +76,7 @@ func (s *Session) requestHeaders(method string, body any, token string) map[stri
 	if body != nil {
 		headers["Content-Type"] = "application/json"
 	}
-	if s.creds.APIUser != "" {
+	if s.creds.APIUser != "" && s.site.UserHeader != "" {
 		headers[s.site.UserHeader] = s.creds.APIUser
 	}
 	if token == "" {

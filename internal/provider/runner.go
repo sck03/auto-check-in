@@ -59,21 +59,20 @@ func (r *Runner) Execute(ctx context.Context, site domain.Site, c domain.Credent
 	if adapter.RequiresFreshLogin && c.Method == "cookie" {
 		return domain.Result{Status: domain.NeedsAttention, Message: "AgentRouter 需要重新登录触发签到；请选择密码或 OAuth 登录方式", Evidence: "login_required"}, nil
 	}
-	if site.Adapter == "anyrouter" || site.Adapter == "agentrouter" {
-		now := time.Now()
-		if r.Now != nil {
-			now = r.Now()
-		}
-		day, _ := domain.DayBounds(now)
-		if now.Before(day.Add(8 * time.Hour)) {
-			return domain.Result{Status: domain.Failed, Message: "尚未到北京时间 08:00，未执行本日签到", Evidence: "before_reset", Advice: "请在 08:00 后执行；本次不会记为今日签到成功。"}, nil
-		}
+	now := r.Now
+	if now == nil {
+		now = time.Now
+	}
+	at := now()
+	if reset := site.EarliestTime(at); at.Before(reset) {
+		return domain.Result{Status: domain.Failed, Message: "尚未到北京时间 " + reset.Format("15:04") + "，未执行本日签到", Evidence: "before_reset", Advice: "请在站点重置后执行，本次不占用今日签到次数。"}, nil
 	}
 	working := c
 	if adapter.RequiresFreshLogin {
 		working = FreshLoginCredentials(site, c)
 	}
 	stage = "open_session"
+	site = site.ForAccount(c.Method)
 	session, err := r.Factory.Open(ctx, site, working)
 	if err != nil {
 		return failure(err), nil
@@ -98,16 +97,17 @@ func (r *Runner) Execute(ctx context.Context, site domain.Site, c domain.Credent
 	}()
 	stage = "session_check"
 	valid := false
-	if site.Adapter != "browser" && site.Adapter != "x666" && !adapter.RequiresFreshLogin {
+	checkIdentity := site.Adapter != "browser" && site.Adapter != "x666"
+	if checkIdentity && !adapter.RequiresFreshLogin && !(site.IsSub2API() && site.Transport == "http" && c.Token == "") {
 		resp, e := session.Request(ctx, "GET", site.UserInfoPath, nil)
 		if e != nil {
 			return failure(e), nil
 		}
-		before = Balance(resp)
-		valid = Authenticated(resp, c.APIUser)
+		valid = SiteAuthenticated(site, resp, c.APIUser)
 		verified = valid
 		if valid {
-			verifiedUser = transport.UserID(resp.Body)
+			verifiedUser = transport.SiteUserID(site, resp.Body)
+			before = siteBalance(site, resp)
 		}
 		// A timeout, outage, challenge or wrong identity is not proof that the
 		// saved session expired. Reauthentication can revoke other sessions.
@@ -133,25 +133,30 @@ func (r *Runner) Execute(ctx context.Context, site domain.Site, c domain.Credent
 		if err != nil {
 			return failure(err), nil
 		}
-		if f := loginFailure(login); f != nil {
+		if f := siteLoginFailure(site, login); f != nil {
 			return *f, nil
 		}
 		if site.Adapter == "browser" && c.APIUser != "" && transport.UserID(login.Body) != "" && !Authenticated(login, c.APIUser) {
 			return identityFailure(login), nil
 		}
-		if site.Adapter != "browser" && site.Adapter != "x666" {
+		if checkIdentity {
 			identity := login
-			if transport.UserID(identity.Body) == "" {
+			if site.IsSub2API() && site.Transport == "http" || transport.SiteUserID(site, identity.Body) == "" {
 				identity, err = session.Request(ctx, "GET", site.UserInfoPath, nil)
 				if err != nil {
 					return failure(err), nil
 				}
 			}
-			if !Authenticated(identity, c.APIUser) {
+			if f := HTTPFailure(identity); f != nil {
+				return *f, nil
+			}
+			id := transport.SiteUserID(site, identity.Body)
+			if !SiteAuthenticated(site, identity, c.APIUser) || site.IsSub2API() && !transport.SubLoginMatches(login.Body, id) {
 				return identityFailure(identity), nil
 			}
 			verified = true
-			verifiedUser = transport.UserID(identity.Body)
+			verifiedUser = id
+			before = siteBalance(site, identity)
 		}
 	}
 	stage = "checkin"
@@ -159,12 +164,17 @@ func (r *Runner) Execute(ctx context.Context, site domain.Site, c domain.Credent
 	if err != nil {
 		return failure(err), nil
 	}
-	if site.Adapter == "browser" || site.Adapter == "x666" {
+	if !checkIdentity {
 		verified = result.Complete()
 	}
-	if site.Adapter != "browser" && site.Adapter != "x666" && result.BalanceAfter == nil && result.Complete() {
-		if resp, e := session.Request(ctx, "GET", site.UserInfoPath, nil); e == nil {
-			result.BalanceAfter = Balance(resp)
+	if result.Status == domain.AlreadyDone && result.Evidence == "status_api" && result.BalanceAfter == nil {
+		result.BalanceAfter = before
+	}
+	if checkIdentity && result.BalanceAfter == nil && result.Complete() {
+		refresh, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		if resp, e := session.Request(refresh, "GET", site.UserInfoPath, nil); e == nil && SiteAuthenticated(site, resp, verifiedUser) {
+			result.BalanceAfter = siteBalance(site, resp)
 		}
 	}
 	return result, nil

@@ -82,10 +82,18 @@ drained:
 	ticker := time.NewTicker(750 * time.Millisecond)
 	defer ticker.Stop()
 	consentAttempted := false
+	var subLogin []byte
 	for {
 		select {
 		case response := <-s.loginResponses:
-			if id := transport.UserID(response.Body); id != "" {
+			if s.site.IsSub2API() && response.Status >= 200 && response.Status < 300 {
+				// Wait for the SPA to finish its redirect and verify /auth/me.
+				if transport.SubLoginAccepted(response.Body) {
+					subLogin = response.Body
+					continue
+				}
+			}
+			if id := transport.SiteUserID(s.site, response.Body); id != "" {
 				s.creds.APIUser = id
 			}
 			return response, nil
@@ -119,7 +127,10 @@ drained:
 			op, cancel = context.WithTimeout(ctx, 3*time.Second)
 			response, err := s.request(op, "GET", s.site.UserInfoPath, nil)
 			cancel()
-			if err == nil && response.Status >= 200 && response.Status < 300 && transport.UserID(response.Body) != "" {
+			if id := transport.SiteUserID(s.site, response.Body); err == nil && response.Status >= 200 && response.Status < 300 && id != "" {
+				if subLogin != nil && !transport.SubLoginMatches(subLogin, id) {
+					return port.Response{}, port.ErrManualRequired
+				}
 				return response, nil
 			}
 		}

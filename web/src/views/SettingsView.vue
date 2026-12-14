@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
 import { ApiError, base64, blob, downloadBackup, isDesktop, request } from '../api'
-import type { Meta, Settings } from '../types'
+import type { Diagnostics, Meta, Settings } from '../types'
 import Icon from '../components/Icon.vue'
 import DesktopSettings from '../components/DesktopSettings.vue'
 const props = defineProps<{ settings: Settings; meta: Meta; accountCount: number }>()
@@ -16,6 +16,20 @@ const password = ref(''),
   file = ref<File | null>(null),
   backupBusy = ref(false)
 const fileInput = ref<HTMLInputElement>()
+const diagnostics = ref<Diagnostics>()
+const reading = ref(false)
+const diagnosticError = ref('')
+async function inspectRuntime() {
+  reading.value = true
+  diagnosticError.value = ''
+  try {
+    diagnostics.value = await request<Diagnostics>('/diagnostics')
+  } catch (e) {
+    diagnosticError.value = (e as Error).message
+  } finally {
+    reading.value = false
+  }
+}
 const editableKeys = [
   'scheduler_enabled',
   'concurrency',
@@ -297,7 +311,30 @@ async function restore() {
           <dd>{{ isDesktop() ? 'Windows 桌面' : '网页管理' }}</dd>
           <dt>数据目录</dt>
           <dd class="data-directory">{{ meta.data_dir }}</dd>
+          <template v-if="diagnostics">
+            <dt>Go 堆内存</dt>
+            <dd>
+              {{ (diagnostics.go_heap_bytes / 1048576).toFixed(1) }} MiB ·
+              {{ diagnostics.goroutines }} 个协程
+            </dd>
+            <template v-if="diagnostics.browser_pool">
+              <dt>浏览器占用</dt>
+              <dd>
+                {{ diagnostics.browser_pool.active }} / {{ diagnostics.browser_pool.capacity }} ·
+                启动 {{ diagnostics.browser_pool.starts }} 次
+              </dd>
+            </template>
+            <dt>结果保存</dt>
+            <dd>
+              待保存 {{ diagnostics.engine.pending_results }} · 累计失败
+              {{ diagnostics.engine.save_failures }}
+            </dd>
+          </template>
         </dl>
+        <button class="text-button" :disabled="reading" @click="inspectRuntime">
+          {{ diagnostics ? '刷新运行统计' : '查看运行统计' }}
+        </button>
+        <p v-if="diagnosticError" class="field-help" role="alert">{{ diagnosticError }}</p>
         <p v-if="!meta.browser_available" class="field-help">
           安装 Chrome / Edge / Chromium，或配置浏览器路径后重启，即可使用浏览器登录。
         </p>

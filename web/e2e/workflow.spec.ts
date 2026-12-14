@@ -200,6 +200,10 @@ test('站点和账号管理、签到结果、每日防重复、编辑保留凭�
   const duplicate = await api('/runs', 'POST', { account_ids: [accounts[0].id], retry: true })
   expect(duplicate[0].accepted).toBe(false)
   expect(calls.get('alice')).toBe(1)
+  await page.getByRole('button', { name: '全部签到', exact: true }).click()
+  await expect(page.getByText('已跳过 1 个账号')).toBeVisible()
+  await expect(page.getByText('演示账号 · 该账号在当前周期已完成签到')).toBeVisible()
+  expect(calls.get('alice')).toBe(1)
   await page.screenshot({ path: path.join(root, 'artifacts/ui-desktop.png'), fullPage: true })
   await page.getByRole('button', { name: '编辑 演示账号', exact: true }).click()
   await expect(page.getByLabel(/^Cookie/)).toHaveValue('')
@@ -212,11 +216,21 @@ test('站点和账号管理、签到结果、每日防重复、编辑保留凭�
   await page.screenshot({ path: path.join(root, 'artifacts/ui-history.png'), fullPage: true })
   await selectNav(page, '账号签到')
   await page.setViewportSize({ width: 390, height: 844 })
+  const table = page.locator('.table-scroll:has(.account-table)')
+  await expect(table).toBeVisible()
+  await table.scrollIntoViewIfNeeded()
+  expect(await table.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
+  await page.getByLabel('编辑 重命名账号', { exact: true }).click({ trial: true })
+  for (const action of ['签到', '浏览器登录', '编辑', '删除', '自动签到']) {
+    await expect(page.getByLabel(`${action} 重命名账号`, { exact: true })).toBeInViewport({
+      ratio: 1,
+    })
+  }
   await page.screenshot({ path: path.join(root, 'artifacts/ui-mobile.png'), fullPage: true })
   expect(errors).toEqual([])
 })
 
-test('四个平台模板与通用签到方式，修改和重新编辑后保留配置', async ({ page }) => {
+test('六个平台模板与通用签到方式，修改和重新编辑后保留配置', async ({ page }) => {
   await selectNav(page, '站点管理')
   await page.getByRole('button', { name: '添加站点', exact: true }).click()
   const templates = page.getByLabel('平台模板')
@@ -225,12 +239,16 @@ test('四个平台模板与通用签到方式，修改和重新编辑后保留�
     'AnyRouter',
     'AgentRouter',
     '薄荷 API',
+    'ArcaneAI',
     'New API（通用）',
+    'Sub2API（通用）',
   ])
   for (const [id, name, base, transport] of [
     ['anyrouter', 'AnyRouter', 'https://anyrouter.top', 'browser'],
     ['agentrouter', 'AgentRouter', 'https://agentrouter.org', 'browser'],
     ['x666', '薄荷 API', 'https://up.x666.me', 'browser'],
+    ['arcane', 'ArcaneAI', 'https://api.arcane-cloud.cn', 'browser'],
+    ['sub2api', 'Sub2API（通用）', '', 'http'],
     ['newapi', 'New API（通用）', '', 'http'],
   ]) {
     await templates.selectOption(id)
@@ -296,7 +314,47 @@ test('四个平台模板与通用签到方式，修改和重新编辑后保留�
   expect(errors).toEqual([])
 })
 
-test('已有 OAuth 账号的站点保留浏览器执行方式', async ({ page }) => {
+test('Sub2API 协议、内嵌站点与混合登录方式', async ({ page }) => {
+  await selectNav(page, '站点管理')
+  await page.getByRole('button', { name: '添加站点', exact: true }).click()
+  const template = page.getByLabel('平台模板')
+  await template.selectOption('arcane')
+  await expect(page.getByLabel('站点地址', { exact: true })).toBeDisabled()
+  await expect(page.getByLabel('执行方式')).toBeDisabled()
+  await template.selectOption('sub2api')
+  await page.getByLabel('站点地址', { exact: true }).fill(siteURL)
+  const mode = page.getByRole('combobox', { name: '签到方式', exact: true })
+  const pathInput = page.getByLabel('签到接口', { exact: true })
+  await expect(pathInput).toBeDisabled()
+  await expect(page.getByLabel('用户 ID 请求头')).toHaveCount(0)
+  for (const id of ['sub_redeem', 'sub_user', 'sub_pro']) {
+    await mode.selectOption(id)
+    await expect(pathInput).toHaveValue(
+      id === 'sub_user' ? '/api/v1/user/checkin' : '/api/v1/redeem/checkin',
+    )
+  }
+  await page.getByRole('button', { name: '保存站点' }).click()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  const site = (await api('/sites')).find((s: any) => s.adapter === 'sub_pro')
+  expect(site.transport).toBe('http')
+  await expect(page.locator('.site-card .tag').getByText('兑换签到（Sub2API Pro）')).toBeVisible()
+  await selectNav(page, '账号签到')
+  await page.getByRole('button', { name: '添加账号', exact: true }).click()
+  await page.getByLabel('所属站点').selectOption(site.id)
+  const method = page.getByLabel('登录方式')
+  await expect(method.locator('option')).toHaveCount(3)
+  await method.selectOption('password')
+  await page.getByLabel('登录邮箱', { exact: true }).fill('test@example.com')
+  await method.selectOption('linuxdo')
+  await expect(page.getByLabel('登录邮箱', { exact: true })).toHaveCount(0)
+  await page.getByLabel('账号名称', { exact: true }).fill('Linux.do 账号')
+  await page.getByRole('button', { name: '保存账号', exact: true }).click()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  expect((await api('/accounts'))[0].auth.method).toBe('linuxdo')
+  expect(errors).toEqual([])
+})
+
+test('已有 OAuth 账号的站点可以改为 HTTP 默认执行方式', async ({ page }) => {
   const account = await seedAccount('OAuth 账号', false)
   const site = (await api('/sites')).find((site: any) => site.id === account.site_id)
   await api('/sites/' + site.id, 'PUT', { ...site, transport: 'browser' })
@@ -318,11 +376,11 @@ test('已有 OAuth 账号的站点保留浏览器执行方式', async ({ page })
   await expect(page.getByLabel('平台模板')).toBeDisabled()
   await expect(page.getByRole('combobox', { name: '签到方式', exact: true })).toBeDisabled()
   await expect(page.getByLabel('执行方式')).toHaveValue('browser')
-  await expect(page.getByLabel('执行方式').locator('option[value="http"]')).toHaveJSProperty(
-    'disabled',
-    true,
-  )
-  await expect(page.getByText('此站点的 OAuth 账号需要浏览器执行方式。')).toBeVisible()
+  await page.getByLabel('执行方式').selectOption('http')
+  await expect(page.getByText(/Linux.do 和 GitHub 账号自动使用浏览器/)).toBeVisible()
+  await page.getByRole('button', { name: '保存站点' }).click()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  expect((await api('/sites')).find((s: any) => s.id === site.id).transport).toBe('http')
   expect(errors).toEqual([])
 })
 
@@ -333,7 +391,8 @@ test('HTTP AgentRouter 新账号默认选择可用的登录方式', async ({ pag
   await page.getByRole('button', { name: '添加账号', exact: true }).click()
   await page.getByLabel('所属站点').selectOption(site.id)
   await expect(page.getByLabel('登录方式')).toHaveValue('password')
-  await expect(page.getByLabel('登录方式').locator('option[value="github"]')).toHaveCount(0)
+  await expect(page.getByLabel('登录方式').locator('option[value="github"]')).toHaveCount(1)
+  await expect(page.getByLabel('登录方式').locator('option[value="cookie"]')).toHaveCount(0)
   await page.getByLabel('账号名称', { exact: true }).fill('HTTP AgentRouter 账号')
   await page.getByLabel('用户名或邮箱').fill('agentrouter-fixture')
   await page.getByLabel('密码', { exact: true }).fill('fixture-password')
@@ -727,7 +786,7 @@ test('空闲降低轮询频率，运行中及时刷新，隐藏界面停止轮�
   expect(errors).toEqual([])
 })
 
-test('跨北京时间零点且账号快照未变化时刷新今日统计和签到按钮', async ({ page }) => {
+test('跨日按后端执行资格刷新统计和签到按钮', async ({ page }) => {
   const account = await seedAccount('midnight-user')
   const snapshot = {
     ...account,
@@ -736,14 +795,19 @@ test('跨北京时间零点且账号快照未变化时刷新今日统计和签�
     last_success_at: '2026-10-25T15:59:00Z',
     last_run_at: '2026-10-25T15:59:00Z',
   }
-  let unchanged = 0
+  let nextDay = false
   await page.route('**/api/v1/accounts', async (route) => {
-    if (route.request().headers()['if-none-match'] === '"stable-midnight-fixture"') {
-      unchanged++
-      await route.fulfill({ status: 304, headers: { ETag: '"stable-midnight-fixture"' } })
-    } else {
-      await route.fulfill({ json: [snapshot], headers: { ETag: '"stable-midnight-fixture"' } })
+    const execution = {
+      completed: !nextDay,
+      attempted: !nextDay,
+      retry: false,
+      cooling: false,
+      blocked: nextDay ? '' : '今日已完成',
     }
+    await route.fulfill({
+      json: [{ ...snapshot, execution }],
+      headers: { ETag: nextDay ? '"tomorrow"' : '"today"' },
+    })
   })
   await page.clock.install({ time: new Date('2026-10-25T15:59:40Z') })
   await page.clock.pauseAt(new Date('2026-10-25T15:59:41Z'))
@@ -751,8 +815,8 @@ test('跨北京时间零点且账号快照未变化时刷新今日统计和签�
   const signIn = page.getByRole('button', { name: '签到 跨日账号', exact: true })
   await expect(signIn).toBeDisabled()
   await expect(page.locator('.stat-card .positive')).toHaveText('1')
+  nextDay = true
   await page.clock.runFor(30001)
-  await expect.poll(() => unchanged).toBe(1)
   await expect(signIn).toBeEnabled()
   await expect(page.locator('.stat-card .positive')).toHaveText('0')
   expect(errors).toEqual([])
@@ -894,6 +958,24 @@ test('记录查询在筛选变更和离开页面时中止', async ({ page }) => 
   } finally {
     release()
   }
+  expect(errors).toEqual([])
+})
+
+test('运行统计按需加载，刷新后展示实际资源与写回状态', async ({ page }) => {
+  let requests = 0
+  page.on('request', (r) => {
+    if (r.url().endsWith('/api/v1/diagnostics')) requests++
+  })
+  await selectNav(page, '设置')
+  const load = page.getByRole('button', { name: '查看运行统计' })
+  await expect(load).toBeVisible()
+  expect(requests).toBe(0)
+  await load.click()
+  await expect(page.getByText(/\d+\.\d MiB · \d+ 个协程/)).toBeVisible()
+  await expect(page.getByText(/待保存 0 · 累计失败 0/)).toBeVisible()
+  await expect(page.getByText(/0 \/ 2 · 启动 0 次/)).toBeVisible()
+  await page.getByRole('button', { name: '刷新运行统计' }).click()
+  await expect.poll(() => requests).toBe(2)
   expect(errors).toEqual([])
 })
 

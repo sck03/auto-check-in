@@ -10,15 +10,17 @@ const props = defineProps<{ account: Account | null; sites: Site[]; templates: T
 const emit = defineEmits<{ close: []; saved: [] }>()
 const selected = props.sites.find((s) => s.id === props.account?.site_id) || props.sites[0]
 const defaults = props.templates.find((t) => t.id === selected?.template_id) || props.templates[0]
-function defaultMethod(site?: Site): AuthMethod {
-  if (site?.adapter === 'agentrouter') return site.transport === 'browser' ? 'github' : 'password'
-  return 'cookie'
+const labels: Record<AuthMethod, string> = {
+  cookie: '浏览器会话 / Cookie',
+  password: '用户名与密码',
+  github: 'GitHub 授权登录',
+  linuxdo: 'Linux DO 授权登录',
 }
 const form = reactive({
   name: props.account?.name || '',
   site_id: selected?.id || '',
   enabled: props.account?.enabled ?? true,
-  method: props.account?.auth.method || defaultMethod(selected),
+  method: props.account?.auth.method || defaults.methods[0],
   username: props.account?.auth.username || '',
   api_user: props.account?.auth.api_user || '',
   password: '',
@@ -28,15 +30,24 @@ const form = reactive({
   schedule: { ...(props.account?.schedule || defaults.schedule) },
 })
 const site = computed(() => props.sites.find((s) => s.id === form.site_id))
+const template = computed(() => props.templates.find((t) => t.id === site.value?.template_id))
+const sub = computed(() => template.value?.platform === 'sub2api')
+const allowToken = computed(
+  () => !sub.value && (form.method === 'cookie' || form.method === 'password'),
+)
 const busy = ref(false),
   error = ref('')
 function changeSite() {
-  const template = props.templates.find((t) => t.id === site.value?.template_id)
-  if (template) form.schedule = { ...template.schedule }
+  if (!template.value) return
+  form.schedule = { ...template.value.schedule }
+  form.method = template.value.methods[0]
+  resetCredentials()
+}
+function resetCredentials() {
+  const saved = props.account?.auth.method === form.method ? props.account.auth : null
   Object.assign(form, {
-    method: defaultMethod(site.value),
-    username: '',
-    api_user: '',
+    username: saved?.username || '',
+    api_user: saved?.api_user || '',
     password: '',
     cookie_header: '',
     token: '',
@@ -50,19 +61,25 @@ async function save() {
   error.value = ''
   try {
     const name = validatedName(form.name, '账号')
-    const credentials: CredentialPatch = { method: form.method }
-    if (form.username !== (props.account?.auth.username || '')) credentials.username = form.username
-    if (form.api_user !== (props.account?.auth.api_user || '')) credentials.api_user = form.api_user
-    if (form.password) credentials.password = form.password
-    if (form.cookie_header || form.clear_session) credentials.cookie_header = form.cookie_header
-    if (form.token || form.clear_session) credentials.token = form.token
+    const credentials: CredentialPatch = {}
+    const auth = props.account?.auth
+    if (form.method !== auth?.method) credentials.method = form.method
+    if (form.method === 'password') {
+      if (form.username !== auth?.username) credentials.username = form.username
+      if (form.password) credentials.password = form.password
+    }
+    if (form.method === 'cookie' && form.api_user !== (auth?.api_user || ''))
+      credentials.api_user = form.api_user
+    if ((form.method === 'cookie' && form.cookie_header) || form.clear_session)
+      credentials.cookie_header = form.cookie_header
+    if ((allowToken.value && form.token) || form.clear_session) credentials.token = form.token
     if (form.clear_session && credentials.api_user === undefined) credentials.api_user = ''
     const body: AccountInput = {
       name,
       site_id: form.site_id,
       enabled: form.enabled,
       schedule: form.schedule,
-      credentials,
+      credentials: Object.keys(credentials).length ? credentials : undefined,
       version: props.account?.version || 0,
     }
     await request(
@@ -103,14 +120,9 @@ async function save() {
           >
         </div>
         <label
-          >登录方式<select v-model="form.method">
-            <option value="cookie">浏览器会话 / Cookie</option>
-            <option v-if="site?.adapter !== 'x666'" value="password">用户名与密码</option>
-            <option v-if="site?.transport === 'browser' && site.adapter !== 'x666'" value="github">
-              GitHub 授权登录
-            </option>
-            <option v-if="site?.transport === 'browser' && site.adapter !== 'x666'" value="linuxdo">
-              Linux DO 授权登录
+          >登录方式<select v-model="form.method" required @change="resetCredentials">
+            <option v-for="method in template?.methods" :key="method" :value="method">
+              {{ sub && method === 'password' ? '邮箱与密码' : labels[method] }}
             </option>
           </select></label
         >
@@ -125,7 +137,13 @@ async function save() {
         </div>
         <div v-if="form.method === 'password'" class="field-grid">
           <label
-            >用户名或邮箱<input v-model="form.username" required autocomplete="off" maxlength="320"
+            >{{ sub ? '登录邮箱' : '用户名或邮箱'
+            }}<input
+              v-model.trim="form.username"
+              :type="sub ? 'email' : 'text'"
+              required
+              autocomplete="off"
+              maxlength="320"
           /></label>
           <label
             >密码<input
@@ -166,12 +184,12 @@ async function save() {
         </template>
         <p v-if="form.method === 'github' || form.method === 'linuxdo'" class="field-help">
           保存后点击“浏览器登录”，在独立会话中选择
-          {{ form.method === 'github' ? 'GitHub' : 'LinuxDo' }} 完成授权。以后按此方式自动登录；
-          无需提前在平时使用的浏览器中登录。
+          {{ form.method === 'github' ? 'GitHub' : 'Linux.do' }}
+          完成授权。仅此账号使用浏览器执行，需站点已开放对应登录入口。
         </p>
-        <details class="advanced">
+        <details v-if="account || allowToken" class="advanced">
           <summary>更多凭据选项</summary>
-          <label
+          <label v-if="allowToken"
             >{{ site?.adapter === 'x666' ? '签到页面 userToken' : '用户访问令牌' }}
             <span class="optional">可选，非模型 API Key</span
             ><input
@@ -188,7 +206,7 @@ async function save() {
         </details>
         <div class="form-section">
           <h3>每日计划</h3>
-          <ScheduleFields v-model="form.schedule" />
+          <ScheduleFields v-model="form.schedule" :earliest="template?.earliest" />
         </div>
         <label class="check-label"
           ><input v-model="form.enabled" type="checkbox" />启用此账号的自动签到</label

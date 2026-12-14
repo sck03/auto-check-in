@@ -69,7 +69,7 @@ func TestWorkersRespectGlobalAndOriginConcurrency(t *testing.T) {
 			siteID = "agentrouter"
 		}
 		a := domain.Account{ID: id, SiteID: siteID, Name: id, Enabled: true, Schedule: domain.DefaultSchedule()}
-		if _, err = repo.SaveAccount(ctx, a, domain.Credentials{Method: "cookie", APIUser: id}, time.Now()); err != nil {
+		if _, err = repo.SaveAccount(ctx, a, domain.Credentials{Method: "linuxdo", APIUser: id}, time.Now()); err != nil {
 			t.Fatal(err)
 		}
 		if _, err = repo.Enqueue(ctx, id, "manual", time.Now()); err != nil {
@@ -126,7 +126,13 @@ func TestAutomaticExecutionDeadlineStopsAtWindowEnd(t *testing.T) {
 			now := time.Now()
 			schedule := domain.DefaultSchedule()
 			schedule.WindowStart, schedule.WindowEnd, schedule.RetryUntil = "00:00", "23:58", "23:59"
-			account := domain.Account{ID: "deadline", SiteID: "anyrouter", Name: "deadline", Enabled: true, Schedule: schedule}
+			template, _ := domain.TemplateByID("newapi")
+			site := template.Site
+			site.ID, site.BaseURL = "deadline", "https://deadline.test"
+			if _, err := repo.SaveSite(ctx, site); err != nil {
+				t.Fatal(err)
+			}
+			account := domain.Account{ID: "deadline", SiteID: site.ID, Name: "deadline", Enabled: true, Schedule: schedule}
 			if _, err := repo.SaveAccount(ctx, account, domain.Credentials{Method: "cookie"}, now); err != nil {
 				t.Fatal(err)
 			}

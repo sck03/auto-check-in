@@ -58,9 +58,13 @@ func (s *Session) pageDriver() string {
 // A freshly captured login response can precede the SPA's final redirect. Retry
 // only this read-only navigation when that redirect aborts it, never a click.
 func (s *Session) navigateCheckIn(ctx context.Context) error {
+	return s.navigateCheckInTab(ctx, s.siteContext(ctx))
+}
+
+func (s *Session) navigateCheckInTab(ctx, tab context.Context) error {
 	var err error
 	for attempt := 0; attempt < 3; attempt++ {
-		err = s.runSite(ctx, cdpNavigateDOMReady(s.site.BaseURL+s.site.CheckInPath))
+		err = s.runOn(tab, ctx, cdpNavigateDOMReady(s.site.BaseURL+s.site.CheckInPath))
 		if err == nil || !strings.Contains(err.Error(), "net::ERR_ABORTED") {
 			return err
 		}
@@ -109,6 +113,9 @@ func pageStateError(state string) error {
 func (s *Session) PageCheckIn(ctx context.Context) (domain.Result, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.site.Adapter == "arcane" {
+		return s.embeddedCheckIn(ctx, "https://ckeckin.api.arcane-cloud.cn")
+	}
 	if !s.pagePrepared {
 		if err := s.navigateCheckIn(ctx); err != nil {
 			return domain.Result{}, err

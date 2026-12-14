@@ -36,17 +36,19 @@
 
 ## 站点模板
 
-`GET /templates` 返回四种模板，显示名称统一读取 `site.name`：`anyrouter`（AnyRouter）、`agentrouter`（AgentRouter）、`x666`（薄荷 API）、`newapi`（New API（通用））。前三种为专用站点，后一种为通用模板。
+`GET /templates` 返回 `anyrouter`、`agentrouter`、`newapi`、`x666`、`sub2api`、`arcane` 六个模板。创建站点时复制 `site`，以 `site.name` 作默认名称，使用 `schedule` 作为账号计划初值。`platform` 指定协议族，`methods` 列出账号允许的登录方式，`earliest` 为可选的北京时间最早执行时刻。
 
-AnyRouter 模板默认 `checkin_path=/api/user/checkin`、`transport=browser`，执行 GET 今日状态和一次 POST 签到。历史空路径在启动、校验和恢复时归一化，显式自定义路径保持不变。启动更新配置会递增站点 `version`；修改前应重新读取站点。旧版 `authenticated_visit` 记录仍可查询，但不再阻止当天真正签到。`checkin_disabled` 表示站点关闭签到，`invalid_config` 表示签到路径无效，两者均未提交请求。
+每项 `protocols[]` 提供 `id`、`name`、`path`、`browser_only`。将所选 `id` 写入 `adapter`。`browser_only=true` 必须配合 `transport=browser`。`transport` 是站点默认值，`linuxdo` 和 `github` 账号单独使用浏览器，密码账号遵循默认值。站点仅允许模板列出的协议。
 
-`template_id` 必填并保存所选模板，`adapter` 决定签到方式，`transport` 决定 HTTP 或浏览器执行。通用模板允许 `adapter=newapi`（接口签到，含 WONG）和 `adapter=browser`（网页按钮签到，必须 `transport=browser`）；专用模板只允许对应适配器。网页签到的 `selectors.checkin` 留空时自动识别常见按钮；`selectors.success` / `selectors.already` 均留空时识别明确签到提示，填写其中任一项后仅使用配置的结果标识。多个按钮候选或无效 CSS 返回需要处理；点击后缺少结果返回 `unverified`。不匹配、空模板、已移除的 `wong` / `browser` 模板均拒绝保存。不再接受无用的 `logout_path` 字段。
+`template_id` 必填。New API 支持 `newapi` 接口与 `browser` 网页按钮。接口签到和 AnyRouter 默认先 GET `/api/user/checkin`，仅在状态明确允许时 POST 一次。404/405、验证页、状态矛盾或缺失都不提交。网页签到的 `checkin_path` 是页面相对路径。`selectors.checkin` 留空时自动识别常见按钮，`selectors.success` 和 `selectors.already` 都留空时识别明确提示，填写任一项后仅使用配置的结果标识。多个候选或无效 CSS 需人工处理，点击后缺少回执返回 `unverified`。
 
-数据库版本为 6，支持新建、同版本重开及 v5 事务升级；更早或更高未知版本拒绝打开。备份信封与内容格式仍为 v1，账号增加可选的运行状态 `retry_not_before`；旧 v1 备份可恢复，仍有效的限流也会从结束记录恢复。该字段不属于账号写入补丁。
+`sub2api` 可选 `sub_user`、`sub_redeem`、`sub_pro`，`arcane` 使用固定主站及内嵌页面。两者的 `checkin_path` 必须等于所选协议路径，`user_header` 为空，`quota_per_unit=1000000`。两种兑换协议的提交路径相同，读取状态路径和字段不同，详见[协议表](extending.md)。
 
-站点地址按浏览器 origin 规范化：域名使用 IDNA，端口按十进制去前导零并移除默认端口，IPv4 / IPv6 使用浏览器等价表示；无效主机或端口拒绝保存。重开数据时同步归一化等价地址，读取凭据时兼容旧 localStorage origin 键。
+数据库支持新建、同版本 v6 重开。备份信封和内容格式为 v1，恢复时按当前站点、账号、计划和凭据规则校验。`retry_not_before` 是持久化的运行状态，不属于账号写入补丁。
 
-有账号引用时不能更换地址、适配器或平台模板；存在 OAuth 账号时不能切换到 HTTP。账号保存会在事务中再次检查当前站点配置，避免并发修改导致 OAuth 账号失去浏览器执行方式。
+提交站点地址时按浏览器 origin 规范化。域名使用 IDNA，端口按十进制去前导零并移除默认端口，IPv4 / IPv6 使用浏览器等价表示。读取凭据时归一化 localStorage origin 键。
+
+有账号引用时不能更换地址、适配器或平台模板。若协议允许，可以变更站点默认执行方式。账号保存会在事务中检查当前站点配置。
 
 ## 账号写入
 
@@ -70,7 +72,9 @@ AnyRouter 模板默认 `checkin_path=/api/user/checkin`、`transport=browser`，
 }
 ```
 
-`credentials` 为写入补丁。省略字段保留旧值，显式空字符串可清空；设置 `cookie_header` 会替换旧 Cookie 并清除旧浏览器存储。读取账号仅返回 `auth` 摘要，不返回密码、Cookie、Token。更新时携带读取到的 `version`；创建为 0。正在排队、执行或人工登录的账号禁止编辑和删除。
+`credentials` 为写入补丁。省略字段保留旧值，显式空字符串可清空。设置 `cookie_header` 会替换旧 Cookie 并清除旧浏览器存储。仅修改名称、计划、开关时省略凭据补丁，后端保留原密文。读取账号仅返回 `auth` 摘要，不返回密码、Cookie、Token。更新携带读取到的 `version`，创建为 0。正在排队、执行或人工登录的账号禁止编辑和删除。
+
+`GET /accounts` 为每个账号附加 `execution`。`completed` 表示北京时间今日已完成，`attempted` 表示今日已有计数的尝试，`retry` 表示本次需要明确手动重试，`cooling` 表示限流中。存在 `blocked` 时禁止手动提交并显示原因。该对象只用于列表展示，不写入配置或备份。服务端仍会在入队时复核。
 
 账号和站点名称去掉首尾空白后须为 1–120 个 UTF-8 字节，常见中文通常最多 40 字；界面与后端使用相同规则。
 
@@ -78,7 +82,7 @@ AnyRouter 模板默认 `checkin_path=/api/user/checkin`、`transport=browser`，
 
 恢复请求体上限为 Base64 编码后的 48 MiB 文件加 16 KiB JSON 余量；解码后仍执行 48 MiB 文件限制。恢复目的地必须没有账号及历史，且只能包含未修改的默认种子站点；自定义或修改过的站点会导致 409，事务不会覆盖它们。恢复后自动计划暂停。
 
-`GET /accounts`、`/sites`、`/settings` 返回 ETag，支持 `If-None-Match` 和无正文的 304；鉴权及来源校验始终先执行，响应保持 `Cache-Control: no-store`。账号 ETag 包含北京时间日期，避免跨日的“今日完成”显示停留在旧值。客户端快照只存在当前登录内存中，退出或切换令牌后清空；列表结构与无条件读取保持兼容。
+`GET /accounts`、`/sites`、`/settings` 返回 ETag，支持 `If-None-Match` 和无正文的 304。鉴权及来源校验始终先执行，响应保持 `Cache-Control: no-store`。账号列表可在数据版本和时间范围均有效时直接返回 304。跨日、冷却到期或时间回拨需要重新读取。客户端快照只存在当前登录内存中，退出或切换令牌后清空。
 
 界面的“清除旧会话”同时清空 Cookie、Token 和旧用户 ID，保留用户名与密码供重新登录；同次填写的新凭据优先保留。仅有 localStorage 的页面登录也计为已保存会话。
 

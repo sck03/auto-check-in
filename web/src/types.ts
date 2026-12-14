@@ -20,7 +20,7 @@ export interface Site {
   name: string
   base_url: string
   template_id: string
-  adapter: 'newapi' | 'anyrouter' | 'agentrouter' | 'browser' | 'x666'
+  adapter: string
   transport: 'http' | 'browser'
   login_path: string
   login_api_path: string
@@ -52,7 +52,14 @@ export interface Account {
   created_at: string
   updated_at: string
   next_run_at: string | null
-  retry_not_before?: string | null
+  retry_not_before: string | null
+  execution: {
+    completed: boolean
+    attempted: boolean
+    retry: boolean
+    cooling: boolean
+    blocked?: string
+  }
   last_run_at: string | null
   last_success_at: string | null
   last_status: string
@@ -89,6 +96,7 @@ export interface Result {
   unit: string
   quota_per_unit: number
   retryable: boolean
+  retry_after_seconds?: number
 }
 export interface Run {
   id: string
@@ -119,6 +127,10 @@ export interface Settings {
   version: number
 }
 export interface Template {
+  platform: string
+  methods: AuthMethod[]
+  protocols: { id: string; name: string; path: string; browser_only: boolean }[]
+  earliest?: string
   id: string
   description: string
   site: Site
@@ -132,6 +144,12 @@ export interface Meta {
   server_time: string
   browser_available: boolean
   allow_http: boolean
+}
+export interface Diagnostics {
+  go_heap_bytes: number
+  goroutines: number
+  engine: { pending_results: number; save_failures: number }
+  browser_pool?: { active: number; capacity: number; starts: number }
 }
 export interface LoginInfo {
   id: string

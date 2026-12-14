@@ -89,6 +89,7 @@ func (e *Engine) claim(ctx context.Context, settings domain.Settings, capacity p
 	}
 	e.gates[site.BaseURL] = originState{busy: true}
 	task.origin = site.BaseURL
+	site = site.ForAccount(a.Auth.Method)
 	task.reservation = permits[site.Transport]
 	delete(permits, site.Transport)
 	return task, nil

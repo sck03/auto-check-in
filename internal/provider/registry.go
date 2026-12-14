@@ -20,6 +20,10 @@ var defaultRegistry = Registry{
 	"x666":        {CheckIn: mintCheckIn},
 	"agentrouter": {RequiresFreshLogin: true, CheckIn: loginCheckIn},
 	"browser":     {CheckIn: pageCheckIn},
+	"arcane":      {CheckIn: pageCheckIn},
+	"sub_user":    {CheckIn: apiCheckIn},
+	"sub_redeem":  {CheckIn: apiCheckIn},
+	"sub_pro":     {CheckIn: apiCheckIn},
 }
 
 // Registries are assembled before workers start and are immutable thereafter.
@@ -52,7 +56,12 @@ func apiCheckIn(ctx context.Context, session port.Session, site domain.Site, _ p
 		}
 		return domain.Result{}, err
 	}
-	result := Normalize(site.Adapter, response)
+	var result domain.Result
+	if site.IsSub2API() {
+		result = subResult(site, response)
+	} else {
+		result = Normalize(site.Adapter, response)
+	}
 	if result.Status == domain.Unverified && confirmedCheckIn(ctx, session, site) {
 		return domain.Result{Status: domain.AlreadyDone, Message: "响应不明确，状态接口确认今日已签到", Evidence: "status_api"}, nil
 	}

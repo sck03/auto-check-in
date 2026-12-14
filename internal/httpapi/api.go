@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"auto-check-in/internal/app"
@@ -34,6 +35,7 @@ type API struct {
 	assets    fs.FS
 	config    Config
 	mux       *http.ServeMux
+	accounts  atomic.Pointer[accountTag]
 }
 
 // Archive bytes are base64 encoded in JSON. Leave room for the largest escaped
@@ -215,15 +217,7 @@ func (a *API) routes() {
 		}
 		w.WriteHeader(204)
 	})
-	m.HandleFunc("GET /api/v1/accounts", func(w http.ResponseWriter, r *http.Request) {
-		v, e := s.Repo.Accounts(r.Context())
-		if e != nil {
-			fail(w, e)
-			return
-		}
-		day, _ := domain.DayBounds(time.Now())
-		respondSnapshot(w, r, v, day.Format("2006-01-02"))
-	})
+	m.HandleFunc("GET /api/v1/accounts", a.listAccounts)
 	m.HandleFunc("POST /api/v1/accounts", func(w http.ResponseWriter, r *http.Request) { a.saveAccount(w, r, "") })
 	m.HandleFunc("PUT /api/v1/accounts/{id}", func(w http.ResponseWriter, r *http.Request) { a.saveAccount(w, r, r.PathValue("id")) })
 	m.HandleFunc("DELETE /api/v1/accounts/{id}", func(w http.ResponseWriter, r *http.Request) {

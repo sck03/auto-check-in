@@ -10,11 +10,27 @@ import (
 	"auto-check-in/internal/domain"
 )
 
+const countedAttempts = ` AND action='checkin' AND started_at>=? AND started_at<? AND COALESCE(json_extract(result,'$.evidence'),'')<>'before_reset'`
+
 func dailyAttempts(ctx context.Context, q queryer, id string, now time.Time) (int, error) {
 	start, end := domain.DayBounds(now)
 	var count int
-	err := q.QueryRowContext(ctx, "SELECT COUNT(*) FROM runs WHERE account_id=? AND action='checkin' AND started_at>=? AND started_at<? AND COALESCE(json_extract(result,'$.evidence'),'') NOT IN ('before_reset','authenticated_visit')", id, millis(start), millis(end)).Scan(&count)
+	err := q.QueryRowContext(ctx, "SELECT COUNT(*) FROM runs WHERE account_id=?"+countedAttempts, id, millis(start), millis(end)).Scan(&count)
 	return count, err
+}
+
+func admission(a domain.Account, now time.Time) error {
+	switch {
+	case !a.Enabled:
+		return domain.ErrDisabled
+	case a.ActiveRunID != "":
+		return domain.ErrBusy
+	case a.Schedule.InCompletedCycle(now, a.LastSuccessAt):
+		return domain.ErrCooldown
+	case cooldownActive(a, now):
+		return cooldownError(a)
+	}
+	return nil
 }
 
 func scheduleNext(ctx context.Context, tx *sql.Tx, a domain.Account, now time.Time, attempted bool) error {
@@ -41,13 +57,12 @@ func resultSchedule(a domain.Account, run domain.Run, result domain.Result, sett
 			a.RetryNotBefore = &until
 		}
 	}
-	next := a.Schedule.Next(now, a.ID, true)
+	var next time.Time
 	if result.Evidence == "before_reset" {
-		day, _ := domain.DayBounds(now)
-		next = a.Schedule.ScheduledTime(now, a.ID)
-		if reset := day.Add(8 * time.Hour); next.Before(reset) {
-			next = reset
-		}
+		// ValidateFor already places the first-attempt window after reset.
+		next = a.Schedule.AtOrAfter(now, a.ID)
+	} else {
+		next = a.Schedule.Next(now, a.ID, true)
 	}
 	if result.Status == domain.Failed && result.Retryable && run.Attempt <= settings.MaxRetries {
 		delay := settings.RetryBaseSeconds
@@ -70,40 +85,4 @@ func resultSchedule(a domain.Account, run domain.Run, result domain.Result, sett
 		return 0, ptrMillis(a.RetryNotBefore)
 	}
 	return millis(a.RespectCooldown(next)), ptrMillis(a.RetryNotBefore)
-}
-
-// Upgrade v5 results into durable account state, including rate limits that
-// straddle the original random time. No remote operation is replayed.
-func recoverCooldowns(tx *sql.Tx, now time.Time) error {
-	_, err := tx.Exec(`UPDATE accounts SET retry_not_before=MAX(retry_not_before,COALESCE((
-SELECT MAX(finished_at+MIN(CAST(json_extract(result,'$.retry_after_seconds') AS INTEGER),?)*1000)
-FROM runs WHERE account_id=accounts.id AND action='checkin' AND finished_at>=?
-AND json_extract(result,'$.retry_after_seconds')>0),0))`, domain.MaxRetryAfterSeconds, millis(now.Add(-24*time.Hour)))
-	if err != nil {
-		return err
-	}
-	rows, err := tx.Query(accountSelect + " WHERE a.next_run_at>0 AND a.next_run_at<a.retry_not_before")
-	if err != nil {
-		return err
-	}
-	var accounts []domain.Account
-	for rows.Next() {
-		a, e := scanAccount(rows)
-		if e != nil {
-			rows.Close()
-			return e
-		}
-		accounts = append(accounts, a)
-	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
-		return err
-	}
-	for _, a := range accounts {
-		if _, err = tx.Exec("UPDATE accounts SET next_run_at=? WHERE id=?", millis(a.RespectCooldown(*a.NextRunAt)), a.ID); err != nil {
-			return err
-		}
-	}
-	return nil
 }

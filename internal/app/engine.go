@@ -278,5 +278,5 @@ func (e *Engine) safeExecute(ctx context.Context, site domain.Site, c domain.Cre
 			updated = nil
 		}
 	}()
-	return e.executor.Execute(ctx, site, c)
+	return e.executor.Execute(ctx, site.ForAccount(c.Method), c)
 }

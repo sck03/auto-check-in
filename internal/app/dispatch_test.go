@@ -47,7 +47,7 @@ func TestWaitingOriginDoesNotOccupyOtherWorkers(t *testing.T) {
 		if id == "b" {
 			siteID = "agentrouter"
 		}
-		if _, err := repo.SaveAccount(ctx, domain.Account{ID: id, Name: id, SiteID: siteID, Enabled: true, Schedule: domain.DefaultSchedule()}, domain.Credentials{Method: "cookie"}, now); err != nil {
+		if _, err := repo.SaveAccount(ctx, domain.Account{ID: id, Name: id, SiteID: siteID, Enabled: true, Schedule: domain.DefaultSchedule()}, domain.Credentials{Method: "linuxdo"}, now); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := repo.Enqueue(ctx, id, "manual", now.Add(time.Duration(i)*time.Millisecond)); err != nil {

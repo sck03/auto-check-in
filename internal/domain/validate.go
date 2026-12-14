@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -28,17 +29,23 @@ func (s *Site) Validate(allowHTTP bool) error {
 		return fmt.Errorf("站点主机或端口无效：%w", err)
 	}
 	s.BaseURL = u.String()
-	template, ok := TemplateByID(s.TemplateID)
-	if !ok || !template.Supports(s.Adapter) {
+	template := lookupTemplate(s.TemplateID)
+	protocol, ok := template.protocol(s.Adapter)
+	if !ok {
 		return fmt.Errorf("请选择有效的平台模板和签到方式")
 	}
 	if s.Transport != "http" && s.Transport != "browser" {
 		return fmt.Errorf("执行方式必须是 http 或 browser")
 	}
-	if s.Adapter == "browser" && s.Transport != "browser" {
-		return fmt.Errorf("网页按钮签到需要浏览器执行方式")
+	if protocol.BrowserOnly && s.Transport != "browser" {
+		return fmt.Errorf("该签到方式需要浏览器执行")
 	}
-	s.Normalize()
+	if template.Platform == "sub2api" && (s.CheckInPath != protocol.Path || s.UserHeader != "" || s.QuotaPerUnit != SubUnits) {
+		return fmt.Errorf("请使用所选 Sub2API 协议的路径及换算比例")
+	}
+	if s.Adapter == "arcane" && s.BaseURL != template.Site.BaseURL {
+		return fmt.Errorf("ArcaneAI 只允许官方主站地址")
+	}
 	for _, p := range []string{s.LoginPath, s.LoginAPIPath, s.CheckInPath, s.UserInfoPath} {
 		if p != "" {
 			if err := ValidatePath(p); err != nil {
@@ -52,7 +59,7 @@ func (s *Site) Validate(allowHTTP bool) error {
 	if s.Adapter != "agentrouter" && s.CheckInPath == "" {
 		return fmt.Errorf("签到路径不能为空")
 	}
-	if !headerName.MatchString(s.UserHeader) {
+	if template.Platform != "sub2api" && !headerName.MatchString(s.UserHeader) {
 		return fmt.Errorf("无效的用户 ID 请求头")
 	}
 	switch strings.ToLower(s.UserHeader) {
@@ -88,10 +95,9 @@ func (c Credentials) Validate(site Site) error {
 	if site.Adapter == "x666" && c.Method != "cookie" {
 		return fmt.Errorf("薄荷签到请选择浏览器会话 / Cookie，在 up.x666.me 用 LinuxDO 登录并保存会话，或填入该页面的 userToken")
 	}
-	switch c.Method {
-	case "cookie", "password", "github", "linuxdo":
-	default:
-		return fmt.Errorf("不支持的登录方式")
+	t := lookupTemplate(site.TemplateID)
+	if t == nil || !slices.Contains(t.Methods, c.Method) {
+		return fmt.Errorf("该平台不支持所选登录方式")
 	}
 	if len(c.Username) > 320 || len(c.Password) > 4096 || len(c.CookieHeader) > 32768 || len(c.Token) > 16384 || len(c.APIUser) > 64 || len(c.UserAgent) > 1024 {
 		return fmt.Errorf("凭据字段过长")
@@ -107,9 +113,6 @@ func (c Credentials) Validate(site Site) error {
 	}
 	if c.Method == "password" && (c.Username == "" || c.Password == "") {
 		return fmt.Errorf("密码登录需要用户名和密码")
-	}
-	if (c.Method == "github" || c.Method == "linuxdo") && site.Transport != "browser" {
-		return fmt.Errorf("OAuth 登录需要浏览器执行方式")
 	}
 	return c.ValidateSession()
 }

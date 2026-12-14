@@ -158,7 +158,6 @@ func (s *Store) Restore(ctx context.Context, b domain.Backup) error {
 		return err
 	}
 	for _, site := range b.Sites {
-		site.Normalize()
 		if _, err = tx.ExecContext(ctx, "INSERT INTO sites(id,config) VALUES(?,?)", site.ID, jsonText(site)); err != nil {
 			return mapError(err)
 		}
@@ -190,21 +189,13 @@ func (s *Store) Restore(ctx context.Context, b domain.Backup) error {
 			return mapError(err)
 		}
 	}
-	// Older v1 archives have no account cooldown field. Recover any live limits
-	// from their terminal records without weakening a newer explicit deadline.
-	if err = recoverCooldowns(tx, time.Now().UTC()); err != nil {
-		return err
-	}
-	if err = resetLegacyVisits(ctx, tx, time.Now().UTC()); err != nil {
-		return err
-	}
 	b.Settings.Version = 1
 	// Restored schedules remain paused until the owner reviews the new machine.
 	b.Settings.SchedulerEnabled = false
 	if _, err = tx.ExecContext(ctx, "UPDATE settings SET config=? WHERE id=1", jsonText(b.Settings)); err != nil {
 		return err
 	}
-	return tx.Commit()
+	return s.commit(tx)
 }
 
 func checkRestoreDestination(ctx context.Context, tx *sql.Tx) error {

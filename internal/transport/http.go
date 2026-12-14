@@ -161,10 +161,10 @@ func (s *HTTPSession) Request(ctx context.Context, method, path string, body any
 		req.Header.Set("Content-Type", "application/json")
 	}
 	req.Header.Set("X-Requested-With", "XMLHttpRequest")
-	if s.creds.APIUser != "" {
+	if s.creds.APIUser != "" && s.site.UserHeader != "" {
 		req.Header.Set(s.site.UserHeader, s.creds.APIUser)
 	}
-	if s.creds.Token != "" {
+	if s.creds.Token != "" && path != s.site.LoginAPIPath {
 		req.Header.Set("Authorization", "Bearer "+s.creds.Token)
 	}
 	var mayHaveSent atomic.Bool
@@ -194,7 +194,7 @@ func (s *HTTPSession) Request(ctx context.Context, method, path string, body any
 		return out, errors.New("响应读取失败或超过 1 MiB 限制")
 	}
 	if path == s.site.UserInfoPath {
-		if id := UserID(out.Body); id != "" {
+		if id := SiteUserID(s.site, out.Body); id != "" {
 			s.creds.APIUser = id
 		}
 	}
@@ -205,9 +205,15 @@ func (s *HTTPSession) Login(ctx context.Context) (port.Response, error) {
 	if s.creds.Method != "password" {
 		return port.Response{}, port.ErrManualRequired
 	}
-	resp, err := s.Request(ctx, "POST", s.site.LoginAPIPath, map[string]string{"username": s.creds.Username, "password": s.creds.Password})
+	key := "username"
+	if s.site.IsSub2API() {
+		key = "email"
+	}
+	resp, err := s.Request(ctx, "POST", s.site.LoginAPIPath, map[string]string{key: s.creds.Username, "password": s.creds.Password})
 	if err == nil {
-		if id := UserID(resp.Body); id != "" {
+		if s.site.IsSub2API() {
+			s.creds.Token = subLoginToken(resp.Body)
+		} else if id := UserID(resp.Body); id != "" {
 			s.creds.APIUser = id
 		}
 	}

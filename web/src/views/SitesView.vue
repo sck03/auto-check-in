@@ -26,13 +26,16 @@ const accountCounts = computed(() => {
 })
 const count = (id: string) => accountCounts.value.get(id) || 0
 const attached = computed(() => (form.value && !isNew.value ? count(form.value.id) : 0))
-const hasOAuth = computed(
-  () =>
-    !isNew.value &&
-    props.accounts.some(
-      (a) => a.site_id === form.value?.id && ['github', 'linuxdo'].includes(a.auth.method),
-    ),
+const protocol = computed(() =>
+  currentTemplate.value?.protocols.find((p) => p.id === form.value?.adapter),
 )
+const sub = computed(() => currentTemplate.value?.platform === 'sub2api')
+function siteLabel(site: Site) {
+  const template = templateMap.value.get(site.template_id)
+  if (template && template.protocols.length > 1 && template.platform === 'sub2api')
+    return template.protocols.find((p) => p.id === site.adapter)?.name || template.site.name
+  return template?.site.name || site.adapter
+}
 const copySite = (site: Site): Site => ({ ...site, selectors: { ...site.selectors } })
 function add(template = 'newapi') {
   const source = templateMap.value.get(template)
@@ -63,12 +66,11 @@ function templateChange(event: Event) {
 function checkInChange(event: Event) {
   const site = form.value
   const adapter = (event.target as HTMLSelectElement).value
-  if (!site || attached.value || (adapter !== 'newapi' && adapter !== 'browser')) return
-  const apiPath = currentTemplate.value?.site.checkin_path || '/api/user/checkin'
-  if (adapter === 'browser') {
-    site.transport = 'browser'
-    if (site.checkin_path === apiPath) site.checkin_path = '/'
-  } else if (site.checkin_path === '/') site.checkin_path = apiPath
+  const next = currentTemplate.value?.protocols.find((p) => p.id === adapter)
+  if (!site || attached.value || !next) return
+  site.checkin_path = next.path || '/'
+  if (next.browser_only) site.transport = 'browser'
+  site.selectors.checkin = site.selectors.success = site.selectors.already = ''
   site.adapter = adapter
   error.value = ''
 }
@@ -120,14 +122,14 @@ async function remove() {
     <article v-for="site in sites" :key="site.id" class="panel site-card">
       <div class="site-card-top">
         <span class="site-icon" :class="site.adapter"><Icon name="globe" :size="24" /></span
-        ><span class="tag">{{ templateMap.get(site.template_id)?.site.name || site.adapter }}</span>
+        ><span class="tag">{{ siteLabel(site) }}</span>
       </div>
       <h3>{{ site.name }}</h3>
       <a :href="site.base_url" target="_blank" rel="noopener noreferrer" class="site-url"
         >{{ site.base_url }} <Icon name="external" :size="13"
       /></a>
       <div class="site-meta">
-        <span>{{ site.transport === 'browser' ? '浏览器执行' : '接口执行' }}</span
+        <span>{{ site.transport === 'browser' ? '默认浏览器执行' : '默认接口执行' }}</span
         ><span>{{ count(site.id) }} 个账号</span>
       </div>
       <div class="site-card-footer">
@@ -146,7 +148,7 @@ async function remove() {
     </article>
     <button class="add-site-card" :disabled="!templates.length" @click="add()">
       <Icon name="plus" :size="26" /><strong>接入更多站点</strong
-      ><span>New API 兼容站点与网页按钮签到</span>
+      ><span>New API、Sub2API 与网页签到</span>
     </button>
   </div>
   <div class="notice info">
@@ -184,20 +186,24 @@ async function remove() {
             v-model="form.base_url"
             type="url"
             required
-            :disabled="!!attached"
+            :disabled="!!attached || form.adapter === 'arcane'"
             placeholder="https://example.com"
         /></label>
         <p v-if="attached" class="field-help">
           已有账号使用此站点。更换地址、平台模板或签到方式时，请新增站点。
         </p>
-        <template v-if="form.template_id === 'newapi'">
+        <template v-if="currentTemplate && currentTemplate.protocols.length > 1">
           <label
             >签到方式<select :value="form.adapter" :disabled="!!attached" @change="checkInChange">
-              <option value="newapi">接口签到（New API）</option>
-              <option value="browser">网页按钮签到</option>
+              <option v-for="p in currentTemplate.protocols" :key="p.id" :value="p.id">
+                {{ p.name }}
+              </option>
             </select></label
           >
-          <p class="field-help">
+          <p v-if="sub" class="field-help">
+            请按站点选择协议。若状态无法确认，程序会停止，不会依次尝试其他接口。
+          </p>
+          <p v-else class="field-help">
             {{
               form.adapter === 'browser'
                 ? '自动识别常见签到按钮及明确的签到结果；无法识别时可填写 CSS 选择器。'
@@ -206,23 +212,31 @@ async function remove() {
           </p>
         </template>
         <label
-          >执行方式<select v-model="form.transport" :disabled="form.adapter === 'browser'">
-            <option value="http" :disabled="hasOAuth">HTTP 接口（轻量）</option>
+          >执行方式<select v-model="form.transport" :disabled="protocol?.browser_only">
+            <option value="http">HTTP 接口（轻量）</option>
             <option value="browser">浏览器（需要 Chrome / Edge / Chromium）</option>
           </select></label
         >
-        <p v-if="hasOAuth" class="field-help">此站点的 OAuth 账号需要浏览器执行方式。</p>
+        <p
+          v-if="currentTemplate?.methods.includes('linuxdo') && !protocol?.browser_only"
+          class="field-help"
+        >
+          Linux.do 和 GitHub 账号自动使用浏览器，其他账号按上面的设置执行。
+        </p>
         <details class="advanced" :open="form.adapter === 'browser'">
           <summary>接口路径与页面选择器</summary>
           <div class="field-grid">
             <label>登录页面<input v-model="form.login_path" required /></label
             ><label>登录接口<input v-model="form.login_api_path" required /></label>
             <label
-              >{{ form.adapter === 'browser' ? '签到页面' : '签到接口'
-              }}<input v-model="form.checkin_path" :disabled="form.adapter === 'agentrouter'"
+              >{{ protocol?.browser_only ? '签到页面' : '签到接口'
+              }}<input
+                v-model="form.checkin_path"
+                :disabled="sub || form.adapter === 'agentrouter'"
+                required
             /></label>
             <label>用户信息接口<input v-model="form.user_info_path" required /></label
-            ><label>用户 ID 请求头<input v-model="form.user_header" required /></label>
+            ><label v-if="!sub">用户 ID 请求头<input v-model="form.user_header" required /></label>
           </div>
           <template v-if="form.transport === 'browser'">
             <label
@@ -234,11 +248,11 @@ async function remove() {
               ><label>密码输入框<input v-model="form.selectors.password" /></label>
             </div>
             <label>提交登录按钮<input v-model="form.selectors.submit" /></label>
-            <div class="field-grid">
-              <label>GitHub 登录按钮<input v-model="form.selectors.github" /></label
-              ><label>Linux DO 登录按钮<input v-model="form.selectors.linuxdo" /></label>
-            </div>
           </template>
+          <div v-if="currentTemplate?.methods.includes('linuxdo')" class="field-grid">
+            <label>GitHub 登录按钮<input v-model="form.selectors.github" /></label>
+            <label>Linux DO 登录按钮<input v-model="form.selectors.linuxdo" /></label>
+          </div>
           <template v-if="form.adapter === 'browser'">
             <label
               >签到按钮 CSS 选择器<input
@@ -263,6 +277,7 @@ async function remove() {
             ><label
               >每单位对应额度<input
                 v-model.number="form.quota_per_unit"
+                :disabled="sub"
                 type="number"
                 min="1"
                 required

@@ -69,6 +69,11 @@ func TestWindowAndRetryBoundaries(t *testing.T) {
 	}
 }
 func TestInvalidSchedule(t *testing.T) {
+	for _, value := range []string{"+7:10", "08:-0", "08:+1"} {
+		if _, err := clockMinutes(value); err == nil {
+			t.Fatalf("accepted signed time %q", value)
+		}
+	}
 	for _, s := range []Schedule{{Timezone: "UTC", WindowStart: "08:00", WindowEnd: "09:00", RetryUntil: "09:30"}, {Timezone: "Asia/Shanghai", WindowStart: "99:00", WindowEnd: "09:00", RetryUntil: "09:30"}, {Timezone: "Asia/Shanghai", WindowStart: "09:00", WindowEnd: "08:00", RetryUntil: "09:30"}, {Timezone: "Asia/Shanghai", WindowStart: "08:00", WindowEnd: "09:00", RetryUntil: "08:30"}} {
 		if s.Validate() == nil {
 			t.Fatalf("accepted invalid schedule %+v", s)

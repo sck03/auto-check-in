@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { initializeConnection, onWorkspaceMutation, request, setToken } from './api'
 import { useWorkspace } from './composables/useWorkspace'
-import { beijingDay, time, today } from './format'
+import { time } from './format'
 import type { LoginInfo } from './types'
 import Icon from './components/Icon.vue'
 import BrowserDialog from './components/BrowserDialog.vue'
@@ -15,7 +15,6 @@ const workspace = useWorkspace()
 const { accounts, sites, settings, templates, meta, error, authorized, fetching, revision } =
   workspace
 const view = ref('accounts'),
-  currentDay = ref(beijingDay()),
   booting = ref(true),
   token = ref(''),
   signingIn = ref(false),
@@ -28,7 +27,6 @@ const nav = [
   { id: 'settings', label: '设置', icon: 'settings' },
 ]
 const stats = computed(() => {
-  const day = currentDay.value
   const siteIDs = new Set<string>()
   let completed = 0,
     attention = 0,
@@ -36,7 +34,7 @@ const stats = computed(() => {
     next: string | undefined
   for (const account of accounts.value) {
     siteIDs.add(account.site_id)
-    if (today(account.last_success_at, day)) completed++
+    if (account.execution?.completed) completed++
     if (['needs_attention', 'unverified', 'interrupted'].includes(account.last_status)) attention++
     if (account.active_run_id) active++
     if (account.enabled && account.next_run_at && (!next || account.next_run_at < next)) {
@@ -60,7 +58,6 @@ function scheduleRefresh() {
 }
 async function refresh(full: unknown = true) {
   clearTimeout(pollTimer)
-  currentDay.value = beijingDay()
   try {
     await workspace.refresh(typeof full === 'boolean' ? full : true)
   } catch {
@@ -259,7 +256,6 @@ onBeforeUnmount(() => {
           :accounts="accounts"
           :sites="sites"
           :templates="templates"
-          :day="currentDay"
           :browser-available="meta?.browser_available || false"
           @notify="notify"
           @login="browserInfo = $event"

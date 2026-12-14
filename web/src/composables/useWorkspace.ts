@@ -30,6 +30,7 @@ export function useWorkspace() {
         : undefined,
     ])
     if (signal.aborted) return
+    if (full || accounts.value !== a) revision.value++
     accounts.value = a
     settings.value = config
     if (extra) {
@@ -38,7 +39,6 @@ export function useWorkspace() {
     }
     authorized.value = true
     error.value = ''
-    revision.value++
   }
 
   function refresh(full = true): Promise<void> {

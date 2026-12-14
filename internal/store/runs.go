@@ -51,32 +51,20 @@ func (s *Store) Enqueue(ctx context.Context, id, trigger string, now time.Time) 
 	if err != nil {
 		return r, err
 	}
-	if !a.Enabled {
-		return r, domain.ErrDisabled
-	}
-	if a.ActiveRunID != "" {
-		return r, domain.ErrBusy
-	}
 	deferRun := func(attempted bool, reason error) (domain.Run, error) {
 		if err := scheduleNext(ctx, tx, a, now, attempted); err != nil {
 			return r, err
 		}
-		if err := tx.Commit(); err != nil {
+		if err := s.commit(tx); err != nil {
 			return r, err
 		}
 		return r, reason
 	}
-	if a.Schedule.InCompletedCycle(now, a.LastSuccessAt) {
-		if trigger == "scheduled" && a.NextRunAt != nil && !a.NextRunAt.After(now) {
-			return deferRun(true, domain.ErrCooldown)
+	if reason := admission(a, now); reason != nil {
+		if trigger == "scheduled" && a.Enabled && a.ActiveRunID == "" && a.NextRunAt != nil && !a.NextRunAt.After(now) {
+			return deferRun(reason == domain.ErrCooldown, reason)
 		}
-		return r, domain.ErrCooldown
-	}
-	if cooldownActive(a, now) {
-		if trigger == "scheduled" && a.NextRunAt != nil && !a.NextRunAt.After(now) {
-			return deferRun(false, cooldownError(a))
-		}
-		return r, cooldownError(a)
+		return r, reason
 	}
 	attempts, err := dailyAttempts(ctx, tx, id, now)
 	if err != nil {
@@ -116,7 +104,7 @@ func (s *Store) Enqueue(ctx context.Context, id, trigger string, now time.Time) 
 	if err = insertRun(ctx, tx, r); err != nil {
 		return r, err
 	}
-	return r, tx.Commit()
+	return r, s.commit(tx)
 }
 
 func (s *Store) Claim(ctx context.Context, options domain.ClaimOptions) (*domain.Run, error) {
@@ -127,8 +115,11 @@ func (s *Store) Claim(ctx context.Context, options domain.ClaimOptions) (*domain
 	}
 	defer tx.Rollback()
 	changed := false
-	commit := func() error {
-		err := tx.Commit()
+	commit := func(claimed bool) error {
+		if !changed && !claimed {
+			return tx.Commit()
+		}
+		err := s.commit(tx)
 		if err == nil && changed {
 			s.queueRevision.Add(1)
 		}
@@ -144,7 +135,9 @@ func (s *Store) Claim(ctx context.Context, options domain.ClaimOptions) (*domain
 		}
 	}
 	if blocked := options.ExcludedTransports; len(blocked) > 0 {
-		eligible += " AND site_id IN (SELECT id FROM sites WHERE json_extract(config,'$.transport') NOT IN (" + strings.TrimSuffix(strings.Repeat("?,", len(blocked)), ",") + "))"
+		// Mirror Site.ForAccount before claiming a scarce browser slot.
+		eligible += ` AND (CASE WHEN json_extract(auth,'$.method') IN ('github','linuxdo') THEN 'browser'
+ ELSE (SELECT json_extract(config,'$.transport') FROM sites WHERE id=accounts.site_id) END) NOT IN (` + strings.TrimSuffix(strings.Repeat("?,", len(blocked)), ",") + ")"
 		for _, transport := range blocked {
 			args = append(args, transport)
 		}
@@ -157,7 +150,7 @@ WHERE status='queued' AND (? OR trigger IN ('manual','manual_retry'))
 AND EXISTS (SELECT 1 FROM accounts WHERE id=runs.account_id AND enabled=1`+eligible+`)
 ORDER BY created_at,id LIMIT 1`, args...))
 		if errors.Is(err, domain.ErrNotFound) {
-			return nil, commit()
+			return nil, commit(false)
 		}
 		if err != nil {
 			return nil, err
@@ -210,7 +203,7 @@ ORDER BY created_at,id LIMIT 1`, args...))
 		if _, err = tx.ExecContext(ctx, "UPDATE runs SET status='running',started_at=?,attempt=? WHERE id=? AND status='queued'", millis(now), pending.Attempt, pending.ID); err != nil {
 			return nil, err
 		}
-		if err = commit(); err != nil {
+		if err = commit(true); err != nil {
 			return nil, err
 		}
 		started := time.UnixMilli(millis(now)).UTC()
@@ -261,7 +254,7 @@ func (s *Store) Finish(ctx context.Context, id string, result domain.Result, c *
 	if _, err = tx.ExecContext(ctx, "UPDATE runs SET status=?,finished_at=?,result=? WHERE id=?", result.Status, millis(now), jsonText(result), id); err != nil {
 		return err
 	}
-	return tx.Commit()
+	return s.commit(tx)
 }
 func (s *Store) CancelQueued(ctx context.Context, id string, now time.Time) error {
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -296,7 +289,7 @@ func (s *Store) CancelQueued(ctx context.Context, id string, now time.Time) erro
 			return err
 		}
 	}
-	return tx.Commit()
+	return s.commit(tx)
 }
 
 func (s *Store) BeginLogin(ctx context.Context, id string, now time.Time) (domain.Run, error) {
@@ -322,7 +315,7 @@ func (s *Store) BeginLogin(ctx context.Context, id string, now time.Time) (domai
 	if err = insertRun(ctx, tx, r); err != nil {
 		return r, err
 	}
-	return r, tx.Commit()
+	return r, s.commit(tx)
 }
 func (s *Store) FinishLogin(ctx context.Context, id string, c *domain.Credentials, status, message string, now time.Time) error {
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -370,7 +363,7 @@ func (s *Store) FinishLogin(ctx context.Context, id string, c *domain.Credential
 	if _, err = tx.ExecContext(ctx, "UPDATE runs SET status=?,finished_at=?,result=? WHERE id=?", status, millis(now), jsonText(result), id); err != nil {
 		return err
 	}
-	return tx.Commit()
+	return s.commit(tx)
 }
 
 func (s *Store) Runs(ctx context.Context, f domain.RunFilter) (domain.RunPage, error) {
@@ -430,7 +423,7 @@ func (s *Store) Recover(ctx context.Context, now time.Time) error {
 	if _, err = tx.ExecContext(ctx, "UPDATE runs SET status='interrupted',finished_at=?,result=? WHERE status IN('running','waiting_user')", millis(now), jsonText(result)); err != nil {
 		return err
 	}
-	return tx.Commit()
+	return s.commit(tx)
 }
 func (s *Store) Prune(ctx context.Context, cutoff time.Time) error {
 	result, err := s.db.ExecContext(ctx, "DELETE FROM runs WHERE finished_at>0 AND finished_at<?", millis(cutoff))
@@ -441,6 +434,7 @@ func (s *Store) Prune(ctx context.Context, cutoff time.Time) error {
 	if err != nil || removed == 0 {
 		return err
 	}
+	s.revision.Add(1)
 	// Reclaim the WAL after actual retention work. Main-database free pages are
 	// reused by SQLite; a full VACUUM would unnecessarily block normal tasks.
 	_, err = s.db.ExecContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)")

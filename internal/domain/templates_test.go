@@ -17,26 +17,41 @@ func TestTemplateCatalog(t *testing.T) {
 			t.Fatalf("%s defaults cannot be saved: %v", template.ID, err)
 		}
 	}
-	if len(seen) != 4 || seen["wong"] || seen["browser"] {
-		t.Fatalf("expected four unified templates, got %v", seen)
+	if !seen["sub2api"] || !seen["arcane"] || seen["wong"] || seen["browser"] {
+		t.Fatalf("unexpected templates: %v", seen)
 	}
 	copy := Templates()
 	copy[0].Site.Name = "custom"
 	copy[0].Site.Selectors.Username = "#custom"
+	copy[0].Methods[0] = "custom"
+	copy[0].Protocols[0].ID = "custom"
 	original, _ := TemplateByID("anyrouter")
-	if original.Site.Name != "AnyRouter" || original.Site.Selectors.Username == "#custom" {
+	if original.Site.Name != "AnyRouter" || original.Site.Selectors.Username == "#custom" || original.Methods[0] == "custom" || original.Protocols[0].ID == "custom" {
 		t.Fatal("editing a template copy changed the catalog")
 	}
 }
 
 func TestTemplateMustMatchCheckInMode(t *testing.T) {
-	for _, template := range Templates() {
-		for _, adapter := range []string{"newapi", "browser", "anyrouter", "agentrouter", "x666", "unknown", ""} {
+	catalog := Templates()
+	protocols := map[string]string{"unknown": "/checkin", "": "/checkin"}
+	for _, template := range catalog {
+		for _, p := range template.Protocols {
+			protocols[p.ID] = p.Path
+		}
+	}
+	protocols["browser"] = "/checkin"
+	for _, template := range catalog {
+		for adapter, path := range protocols {
 			site := template.Site
-			site.BaseURL, site.CheckInPath = "https://example.test", "/checkin"
-			site.Adapter, site.Transport = adapter, "browser"
+			if site.BaseURL == "" {
+				site.BaseURL = "https://example.test"
+			}
+			site.Adapter, site.Transport, site.CheckInPath = adapter, "browser", path
 			site.Selectors.CheckIn, site.Selectors.Success = "#checkin", "#success"
-			want := adapter == template.Site.Adapter || (template.ID == "newapi" && adapter == "browser")
+			want := false
+			for _, p := range template.Protocols {
+				want = want || p.ID == adapter
+			}
 			if err := site.Validate(false); (err == nil) != want {
 				t.Errorf("template=%s adapter=%s: %v", template.ID, adapter, err)
 			}
@@ -48,6 +63,9 @@ func TestTemplateMustMatchCheckInMode(t *testing.T) {
 		site.BaseURL, site.TemplateID = "https://example.test", id
 		if site.Validate(false) == nil {
 			t.Fatalf("accepted unknown or removed template %q", id)
+		}
+		if (Credentials{Method: "cookie"}).Validate(site) == nil {
+			t.Fatalf("accepted credentials for unknown template %q", id)
 		}
 	}
 }
@@ -71,28 +89,8 @@ func TestPageCheckInAllowsAutomaticRecognitionWithBrowser(t *testing.T) {
 	}
 }
 
-func TestLegacyAnyRouterDefaultsAreNormalized(t *testing.T) {
-	template, _ := TemplateByID("anyrouter")
-	for _, path := range []string{"", "/api/user/checkin", "/custom/checkin"} {
-		site := template.Site
-		site.CheckInPath = path
-		if err := site.Validate(false); err != nil {
-			t.Fatal(err)
-		}
-		want := path
-		if want == "" {
-			want = "/api/user/checkin"
-		}
-		if site.CheckInPath != want {
-			t.Fatalf("path %q normalized to %q", path, site.CheckInPath)
-		}
-		normalized := site
-		site.Normalize()
-		if site != normalized {
-			t.Fatal("normalization is not idempotent")
-		}
-	}
-	for _, id := range []string{"newapi", "x666"} {
+func TestCheckInPathRequired(t *testing.T) {
+	for _, id := range []string{"anyrouter", "newapi", "x666"} {
 		template, _ := TemplateByID(id)
 		site := template.Site
 		site.BaseURL, site.CheckInPath = "https://example.test", ""

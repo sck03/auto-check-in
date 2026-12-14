@@ -6,9 +6,61 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
+	"auto-check-in/internal/app"
 	"auto-check-in/internal/domain"
+	"auto-check-in/internal/port"
 )
+
+type countedAccounts struct {
+	port.Repository
+	version uint64
+	reads   int
+	expiry  time.Time
+}
+
+func (c *countedAccounts) Revision() uint64 { return c.version }
+func (c *countedAccounts) Accounts(context.Context) ([]domain.Account, error) {
+	c.reads++
+	return []domain.Account{{RetryNotBefore: &c.expiry}}, nil
+}
+
+func TestAccountValidatorAvoidsReadsOnlyWhileCurrent(t *testing.T) {
+	repo := &countedAccounts{expiry: time.Now().Add(time.Minute)}
+	a := &API{service: &app.Service{Repo: repo}}
+	r := httptest.NewRequest("GET", "/accounts", nil)
+	check := func(status, reads int) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		a.listAccounts(w, r)
+		if w.Code != status || repo.reads != reads || w.Header().Get("ETag") == "" {
+			t.Fatalf("status=%d reads=%d etag=%q", w.Code, repo.reads, w.Header().Get("ETag"))
+		}
+		r.Header.Set("If-None-Match", w.Header().Get("ETag"))
+	}
+	check(200, 1)
+	check(304, 1)
+	_, limit := domain.DayBounds(a.accounts.Load().from)
+	if limit.After(repo.expiry) {
+		limit = repo.expiry
+	}
+	if !a.accounts.Load().until.Equal(limit) {
+		t.Fatal("validator would outlive the first time-based state change")
+	}
+	repo.version++
+	check(304, 2)
+	old := *a.accounts.Load()
+	old.until = time.Now().Add(-time.Second)
+	a.accounts.Store(&old)
+	check(304, 3)
+	old = *a.accounts.Load()
+	old.from = time.Now().Add(time.Minute)
+	a.accounts.Store(&old)
+	check(304, 4)
+	r.Header.Del("If-None-Match")
+	check(200, 5)
+}
 
 func TestConditionalSnapshotsChangeWithDataAndStillRequireAuthentication(t *testing.T) {
 	server, service := testAPI(t)

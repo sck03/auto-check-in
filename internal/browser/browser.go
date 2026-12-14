@@ -6,6 +6,7 @@ import (
 	"context"
 	_ "embed"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/url"
 	"os"
@@ -324,7 +325,10 @@ func (s *Session) listenLoginResponses(tab context.Context) {
 			if u.Scheme != base.Scheme || u.Host != base.Host {
 				continue
 			}
-			refresh := u.Path == transport.DashboardRefreshPath
+			if s.site.IsSub2API() && u.Path != loginAPI.Path {
+				continue
+			}
+			refresh := !s.site.IsSub2API() && u.Path == transport.DashboardRefreshPath
 			if !refresh && u.Path != loginAPI.Path && u.Path != "/api/oauth/github" && u.Path != "/api/oauth/linuxdo" {
 				continue
 			}
@@ -352,9 +356,11 @@ func (s *Session) listenLoginResponses(tab context.Context) {
 						if len(body) < 1<<20 {
 							id := ""
 							if status >= 200 && status < 300 {
-								id = transport.UserID(body)
-								if auth := transport.ParseDashboardAuth(body); auth != nil {
-									s.dashboardAuth.Store(auth)
+								id = transport.SiteUserID(s.site, body)
+								if !s.site.IsSub2API() {
+									if auth := transport.ParseDashboardAuth(body); auth != nil {
+										s.dashboardAuth.Store(auth)
+									}
 								}
 							}
 							// Session refresh is not a newly submitted login.
@@ -387,6 +393,18 @@ func (s *Session) refreshUserID(ctx context.Context) error {
 	if s.dashboardAuth.Load() != nil {
 		return s.dashboardIdentity()
 	}
+	if s.site.IsSub2API() {
+		var token string
+		err := s.runSite(ctx, cdpEvaluate("location.origin==="+jsonJS(s.site.BaseURL)+" ? localStorage.getItem('auth_token')||'' : ''", &token))
+		if err != nil {
+			return err
+		}
+		if s.browserToken && s.creds.Token != token && s.creds.APIUser != "" {
+			return fmt.Errorf("站点登录状态已更改，请重新验证：%w", port.ErrManualRequired)
+		}
+		s.creds.Token = token
+		return nil
+	}
 	if s.site.Adapter == "x666" {
 		var token string
 		err := s.runSite(ctx, cdpEvaluate("location.origin==="+jsonJS(s.site.BaseURL)+" ? localStorage.getItem('userToken')||'' : ''", &token))
@@ -411,7 +429,11 @@ func (s *Session) refreshUserID(ctx context.Context) error {
 // for API request headers when the page does not expose identity in storage.
 func (s *Session) pageUserID(ctx context.Context) (string, error) {
 	var id string
-	expr := "(()=>{if(location.origin!==" + jsonJS(s.site.BaseURL) + ")return '';try{const u=JSON.parse(localStorage.getItem('user')||'{}');return u.id==null?'':String(u.id)}catch{return ''}})()"
+	key := "user"
+	if s.site.IsSub2API() {
+		key = "auth_user"
+	}
+	expr := "(()=>{if(location.origin!==" + jsonJS(s.site.BaseURL) + ")return '';try{const u=JSON.parse(localStorage.getItem(" + jsonJS(key) + ")||'{}');return u.id==null?'':String(u.id)}catch{return ''}})()"
 	err := s.runSite(ctx, cdpEvaluate(expr, &id))
 	return id, err
 }
@@ -457,9 +479,17 @@ func (s *Session) Snapshot(ctx context.Context) (domain.Credentials, error) {
 	if s.nativeWindow {
 		_ = s.runSite(ctx, cdpEvaluate("navigator.userAgent", &c.UserAgent))
 	}
-	_ = s.refreshUserID(ctx)
+	if err := s.refreshUserID(ctx); err != nil && s.site.IsSub2API() {
+		return c, err
+	}
 	c.APIUser = s.creds.APIUser
 	c.Token = s.creds.Token
+	if s.site.IsSub2API() {
+		if state.Values["auth_token"] != s.creds.Token {
+			return c, port.ErrManualRequired
+		}
+		c.Token = "" // Browser state stays in its original origin.
+	}
 	return c, c.ValidateSession()
 }
 func (s *Session) Close() {

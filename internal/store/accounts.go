@@ -49,17 +49,30 @@ func (s *Store) Account(ctx context.Context, id string) (domain.Account, error) 
 	return getAccount(ctx, s.db, id)
 }
 func (s *Store) Accounts(ctx context.Context) ([]domain.Account, error) {
-	rows, err := s.db.QueryContext(ctx, accountSelect+" ORDER BY a.created_at,a.id")
+	return s.accountsAt(ctx, time.Now())
+}
+func (s *Store) accountsAt(ctx context.Context, now time.Time) ([]domain.Account, error) {
+	start, end := domain.DayBounds(now)
+	rows, err := s.db.QueryContext(ctx, `SELECT `+accountColumns+`,EXISTS(SELECT 1 FROM runs WHERE account_id=a.id`+countedAttempts+`)`+accountFrom+" ORDER BY a.created_at,a.id", millis(start), millis(end))
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	list := []domain.Account{}
 	for rows.Next() {
-		a, err := scanAccount(rows)
+		var state domain.Execution
+		a, err := scanAccount(rows, &state.Attempted)
 		if err != nil {
 			return nil, err
 		}
+		state.Completed = a.Schedule.InCompletedCycle(now, a.LastSuccessAt)
+		state.Cooling = cooldownActive(a, now)
+		if reason := admission(a, now); reason != nil {
+			state.Blocked = reason.Error()
+		} else {
+			state.Retry = state.Attempted
+		}
+		a.Execution = &state
 		list = append(list, a)
 	}
 	return list, rows.Err()
@@ -131,7 +144,18 @@ func (s *Store) updateCredentials(ctx context.Context, tx *sql.Tx, id string, c 
 	return mapError(err)
 }
 
+func (s *Store) ApplyAccount(ctx context.Context, a domain.Account, patch *domain.CredentialPatch, now time.Time) (domain.Account, error) {
+	if patch != nil && *patch == (domain.CredentialPatch{}) {
+		patch = nil
+	}
+	return s.saveAccount(ctx, a, patch, nil, now)
+}
+
 func (s *Store) SaveAccount(ctx context.Context, a domain.Account, c domain.Credentials, now time.Time) (domain.Account, error) {
+	return s.saveAccount(ctx, a, nil, &c, now)
+}
+
+func (s *Store) saveAccount(ctx context.Context, a domain.Account, patch *domain.CredentialPatch, full *domain.Credentials, now time.Time) (domain.Account, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return a, err
@@ -141,16 +165,24 @@ func (s *Store) SaveAccount(ctx context.Context, a domain.Account, c domain.Cred
 	if err != nil {
 		return a, err
 	}
-	// Recheck against the configuration held by this transaction. A site edit
-	// may have changed transport since the service validated the request.
-	if err = c.Validate(site); err != nil {
+	if err = a.Schedule.ValidateFor(site); err != nil {
 		return a, err
+	}
+	apply := func(c domain.Credentials) domain.Credentials {
+		if full != nil {
+			return *full
+		}
+		return c.Apply(patch)
 	}
 	old, err := getAccount(ctx, tx, a.ID)
 	next := a.Schedule.Next(now, a.ID, false)
 	if errors.Is(err, domain.ErrNotFound) {
 		if a.Version != 0 {
 			return a, domain.ErrConflict
+		}
+		c := apply(domain.Credentials{Method: "cookie"})
+		if err = c.Validate(site); err != nil {
+			return a, err
 		}
 		var count int
 		if err = tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM accounts").Scan(&count); err != nil {
@@ -172,11 +204,20 @@ VALUES(?,?,?,?,?,?,?,?,1,?,?,?)`, a.ID, a.SiteID, a.Name, a.Enabled, jsonText(a.
 		if old.ActiveRunID != "" {
 			return a, domain.ErrBusy
 		}
-		oldCredentials, e := s.credentials(ctx, tx, a.ID)
-		if e != nil {
-			return a, e
+		// Metadata edits never need to load, decrypt or replace the session.
+		var c domain.Credentials
+		credentialsChanged := false
+		if full != nil || patch != nil {
+			oldCredentials, e := s.credentials(ctx, tx, a.ID)
+			if e != nil {
+				return a, e
+			}
+			c = apply(oldCredentials)
+			if err = c.Validate(site); err != nil {
+				return a, err
+			}
+			credentialsChanged = !sameCredentials(oldCredentials, c)
 		}
-		credentialsChanged := !sameCredentials(oldCredentials, c)
 		nextMillis := ptrMillis(old.NextRunAt)
 		if old.Schedule != a.Schedule || credentialsChanged {
 			attempts, e := dailyAttempts(ctx, tx, a.ID, now)
@@ -216,7 +257,7 @@ VALUES(?,?,?,?,?,?,?,?,1,?,?,?)`, a.ID, a.SiteID, a.Name, a.Enabled, jsonText(a.
 	if err != nil {
 		return a, err
 	}
-	return a, tx.Commit()
+	return a, s.commit(tx)
 }
 
 func (s *Store) DeleteAccount(ctx context.Context, id string) error {
@@ -235,7 +276,7 @@ func (s *Store) DeleteAccount(ctx context.Context, id string) error {
 	if _, err = tx.ExecContext(ctx, "DELETE FROM accounts WHERE id=?", id); err != nil {
 		return err
 	}
-	return tx.Commit()
+	return s.commit(tx)
 }
 
 const scheduledAccounts = ` FROM accounts a WHERE enabled=1 AND next_run_at>0

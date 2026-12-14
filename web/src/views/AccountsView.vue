@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onScopeDispose, ref, watch } from 'vue'
 import { request } from '../api'
-import { scheduleLabel, time, today } from '../format'
+import { scheduleLabel, time } from '../format'
 import type { Account, EnqueueResult, LoginInfo, Site, Template } from '../types'
 import AccountForm from '../components/AccountForm.vue'
 import Icon from '../components/Icon.vue'
@@ -11,7 +11,6 @@ const props = defineProps<{
   accounts: Account[]
   sites: Site[]
   templates: Template[]
-  day: string
   browserAvailable: boolean
 }>()
 const emit = defineEmits<{ notify: [string]; login: [LoginInfo] }>()
@@ -48,7 +47,8 @@ const accountIndex = computed(() => {
   }
   return { searchNames, existing, attentionCount }
 })
-const isToday = (value: string | null) => today(value, props.day)
+const skipped = ref<string[]>([])
+const skippedPage = ref(0)
 const searchTerm = computed(() => search.value.toLowerCase())
 const filtered = computed(() =>
   props.accounts.filter((a) => {
@@ -79,11 +79,20 @@ watch(
   },
 )
 async function run(ids: string[] = [], retry = false) {
+  if (busy.value) return
+  skipped.value = []
+  skippedPage.value = 0
   busy.value = true
   error.value = ''
   try {
     const result = await request<EnqueueResult[]>('/runs', 'POST', { account_ids: ids, retry })
     const accepted = result.filter((r) => r.accepted).length
+    if (accepted < result.length) {
+      const names = new Map(props.accounts.map((a) => [a.id, a.name]))
+      skipped.value = result
+        .filter((r) => !r.accepted)
+        .map((r) => `${names.get(r.account_id) || r.account_id} · ${r.message}`)
+    }
     emit(
       'notify',
       accepted
@@ -98,7 +107,7 @@ async function run(ids: string[] = [], retry = false) {
   }
 }
 function runOne(a: Account) {
-  if (isToday(a.last_run_at) && !isToday(a.last_success_at)) retrying.value = a
+  if (a.execution.retry) retrying.value = a
   else void run([a.id])
 }
 async function toggle(a: Account) {
@@ -181,6 +190,26 @@ function checkAll(event: Event) {
       <Icon name="close" />
     </button>
   </div>
+  <details v-if="skipped.length" class="advanced" open>
+    <summary>已跳过 {{ skipped.length }} 个账号</summary>
+    <p
+      v-for="(reason, i) in skipped.slice(skippedPage * pageSize, (skippedPage + 1) * pageSize)"
+      :key="i"
+      class="field-help"
+    >
+      {{ reason }}
+    </p>
+    <div v-if="skipped.length > pageSize" class="actions">
+      <button class="small-button" :disabled="!skippedPage" @click="skippedPage--">上一页</button>
+      <button
+        class="small-button"
+        :disabled="(skippedPage + 1) * pageSize >= skipped.length"
+        @click="skippedPage++"
+      >
+        下一页
+      </button>
+    </div>
+  </details>
   <div class="panel">
     <div class="table-toolbar">
       <div class="filter-tabs">
@@ -219,7 +248,7 @@ function checkAll(event: Event) {
                 @change="checkAll"
               />
             </th>
-            <th>账号 / 站点</th>
+            <th>账号 / 站点<span class="mobile-label"> · 北京时间</span></th>
             <th>签到状态</th>
             <th>下次计划 <span class="muted">北京时间</span></th>
             <th>自动</th>
@@ -247,7 +276,7 @@ function checkAll(event: Event) {
                 </div>
               </div>
             </td>
-            <td>
+            <td class="account-status">
               <StatusBadge :status="a.active_status || a.last_status" /><span
                 class="subline truncate"
                 :title="a.last_message"
@@ -259,8 +288,12 @@ function checkAll(event: Event) {
                 !a.enabled ? '已暂停' : a.next_run_at ? time(a.next_run_at) : '等待人工处理'
               }}</strong
               ><span class="subline">{{ scheduleLabel(a.schedule) }} · 每日随机</span>
+              <span v-if="a.execution?.cooling" class="subline warning-text"
+                >冷却至 {{ time(a.retry_not_before, true) }}</span
+              >
             </td>
-            <td>
+            <td class="account-automation">
+              <span class="mobile-label">自动</span>
               <button
                 class="toggle"
                 :class="{ on: a.enabled }"
@@ -278,12 +311,11 @@ function checkAll(event: Event) {
                 <button
                   class="small-button"
                   :aria-label="'签到 ' + a.name"
-                  :disabled="busy || !!a.active_run_id || !a.enabled || isToday(a.last_success_at)"
+                  :title="a.execution?.blocked"
+                  :disabled="busy || !a.execution || !!a.execution.blocked"
                   @click="runOne(a)"
                 >
-                  <Icon name="play" :size="14" />{{
-                    isToday(a.last_run_at) && !isToday(a.last_success_at) ? '重试' : '签到'
-                  }}</button
+                  <Icon name="play" :size="14" />{{ a.execution?.retry ? '重试' : '签到' }}</button
                 ><button
                   class="icon-button"
                   :aria-label="'浏览器登录 ' + a.name"

@@ -136,7 +136,7 @@ func BenchmarkAccountMetadataUpdateLargeSession(b *testing.B) {
 	b.ReportAllocs()
 	for b.Loop() {
 		a.Enabled = !a.Enabled
-		a, err = s.SaveAccount(ctx, a, c, testNow)
+		a, err = s.ApplyAccount(ctx, a, nil, testNow)
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -158,7 +158,7 @@ func TestMetadataEditKeepsCiphertextAndCredentialChangeReplacesIt(t *testing.T) 
 	before := readSecret()
 	a.Name, a.Enabled = "renamed", false
 	var err error
-	a, err = s.SaveAccount(ctx, a, c, testNow)
+	a, err = s.ApplyAccount(ctx, a, nil, testNow)
 	if err != nil || !bytes.Equal(before, readSecret()) {
 		t.Fatal("metadata edit re-encrypted unchanged credentials", err)
 	}

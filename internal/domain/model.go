@@ -93,13 +93,13 @@ func (c Credentials) Apply(p *CredentialPatch) Credentials {
 	if p == nil {
 		return c
 	}
+	if p.Method != nil && *p.Method != c.Method {
+		c = Credentials{Method: *p.Method}
+	}
 	if (p.Username != nil && *p.Username != c.Username) || (p.Password != nil && *p.Password != c.Password) || (p.Token != nil && *p.Token != c.Token) {
 		// Credentials for another identity must never reuse a verified old session.
 		c.Cookies, c.Storage = nil, nil
 		c.CookieHeader, c.APIUser, c.Token, c.UserAgent = "", "", "", ""
-	}
-	if p.Method != nil {
-		c.Method = *p.Method
 	}
 	if p.Username != nil {
 		c.Username = *p.Username
@@ -160,6 +160,16 @@ type Account struct {
 	LastMessage    string      `json:"last_message"`
 	ActiveRunID    string      `json:"active_run_id"`
 	ActiveStatus   string      `json:"active_status"`
+	Execution      *Execution  `json:"execution,omitempty"`
+}
+
+// Execution is derived for list responses only, never persisted in backups.
+type Execution struct {
+	Completed bool   `json:"completed"`
+	Attempted bool   `json:"attempted"`
+	Retry     bool   `json:"retry"`
+	Cooling   bool   `json:"cooling"`
+	Blocked   string `json:"blocked,omitempty"`
 }
 
 type AccountInput struct {

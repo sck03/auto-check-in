@@ -40,7 +40,7 @@ func verifyLoginSession(ctx context.Context, entry *loginSession) (domain.Creden
 			return c, fmt.Errorf("登录验证未通过：%s", security.Redact(failure.Message, entry.creds))
 		}
 		payload, decodeErr := provider.Decode(response.Body)
-		if decodeErr != nil || payload["success"] != true {
+		if decodeErr != nil || !entry.site.IsSub2API() && payload["success"] != true {
 			message, _ := payload["message"].(string)
 			if message == "" {
 				message = "用户信息接口未返回有效的登录成功响应"
@@ -51,13 +51,13 @@ func verifyLoginSession(ctx context.Context, entry *loginSession) (domain.Creden
 			if _, ok := payload["can_spin"].(bool); !ok {
 				return c, fmt.Errorf("薄荷签到会话未通过验证，请在 up.x666.me 完成 LinuxDO 登录")
 			}
-		} else if !provider.Authenticated(response, entry.expectedUser) {
+		} else if !provider.SiteAuthenticated(entry.site, response, entry.expectedUser) {
 			return c, fmt.Errorf("登录身份与此账号不符或缺少用户 ID，原会话未更新；请确认账号后重新登录")
 		}
 		// Verify before copying cookies/storage. New API keeps its identity in
 		// memory, and /self may first need to recover a refresh-cookie session.
 		c, err = loginSnapshot(ctx, entry)
-		if err == nil && entry.site.Adapter != "x666" && !provider.Authenticated(response, c.APIUser) {
+		if err == nil && entry.site.Adapter != "x666" && !provider.SiteAuthenticated(entry.site, response, c.APIUser) {
 			return c, fmt.Errorf("验证响应与浏览器快照的用户身份不符，原会话未更新")
 		}
 		return c, err

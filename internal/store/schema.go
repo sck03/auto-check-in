@@ -3,7 +3,6 @@ package store
 import (
 	"database/sql"
 	"fmt"
-	"time"
 
 	"auto-check-in/internal/domain"
 )
@@ -14,8 +13,6 @@ const historyIndexes = `
 CREATE INDEX IF NOT EXISTS run_status_history ON runs(status,created_at DESC,id DESC);
 CREATE INDEX IF NOT EXISTS run_action_history ON runs(action,created_at DESC,id DESC);`
 
-// Only v5 has a supported upgrade path. DDL, cooldown recovery and the version
-// change commit together; a failed upgrade leaves the old database intact.
 func (s *Store) initialize() error {
 	var version int
 	if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
@@ -24,7 +21,7 @@ func (s *Store) initialize() error {
 	if version == schemaVersion {
 		return nil
 	}
-	if version != 0 && version != 5 {
+	if version != 0 {
 		return fmt.Errorf("数据库版本 %d 与当前版本不兼容，请使用新的空数据目录重新配置", version)
 	}
 	tx, err := s.db.Begin()
@@ -32,15 +29,7 @@ func (s *Store) initialize() error {
 		return err
 	}
 	defer tx.Rollback()
-	if version == 0 {
-		err = createSchema(tx)
-	} else {
-		_, err = tx.Exec("ALTER TABLE accounts ADD COLUMN retry_not_before INTEGER NOT NULL DEFAULT 0")
-		if err == nil {
-			err = recoverCooldowns(tx, time.Now().UTC())
-		}
-	}
-	if err != nil {
+	if err = createSchema(tx); err != nil {
 		return err
 	}
 	if _, err = tx.Exec(historyIndexes); err != nil {

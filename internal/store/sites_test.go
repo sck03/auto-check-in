@@ -76,22 +76,20 @@ func TestSiteTransportCannotInvalidateOAuthAccounts(t *testing.T) {
 			}
 			site, _ := s.Site(ctx, account.SiteID)
 			site.Transport = "http"
-			if _, err := s.SaveSite(ctx, site); !errors.Is(err, domain.ErrConflict) {
-				t.Fatalf("OAuth account lost its browser transport: %v", err)
-			}
-			unchanged, _ := s.Site(ctx, site.ID)
-			if unchanged.Transport != "browser" || unchanged.Version != site.Version {
-				t.Fatal("rejected edit was partially applied")
-			}
-			if err := s.DeleteAccount(ctx, account.ID); err != nil {
+			if _, err := s.SaveSite(ctx, site); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := s.SaveSite(ctx, site); err != nil {
-				t.Fatal("unreferenced site cannot change transport", err)
+			if site.ForAccount(method).Transport != "browser" || site.ForAccount("password").Transport != "http" {
+				t.Fatal("wrong transport")
 			}
-			account.Version = 0
-			if _, err := s.SaveAccount(ctx, account, credentials, testNow); err == nil {
-				t.Fatal("account save accepted OAuth against the newer HTTP configuration")
+			if _, err := s.Enqueue(ctx, account.ID, "manual", testNow); err != nil {
+				t.Fatal(err)
+			}
+			if r, err := s.Claim(ctx, domain.ClaimOptions{Now: testNow, ExcludedTransports: []string{"browser"}}); err != nil || r != nil {
+				t.Fatal("browser capacity ignored", err)
+			}
+			if r, err := s.Claim(ctx, domain.ClaimOptions{Now: testNow, ExcludedTransports: []string{"http"}}); err != nil || r == nil {
+				t.Fatal("OAuth account blocked by HTTP capacity", err)
 			}
 		})
 	}

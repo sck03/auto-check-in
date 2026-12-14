@@ -73,32 +73,11 @@ func (s *Service) SaveAccount(ctx context.Context, id string, input domain.Accou
 	if input.Name == "" || len(input.Name) > 120 {
 		return a, fmt.Errorf("账号名称应为 1 至 120 个字节")
 	}
-	if err := input.Schedule.Validate(); err != nil {
-		return a, err
-	}
-	site, err := s.Repo.Site(ctx, input.SiteID)
-	if err != nil {
-		return a, err
-	}
-	c := domain.Credentials{Method: "cookie"}
-	if id != "" {
-		a, err = s.Repo.Account(ctx, id)
-		if err != nil {
-			return a, err
-		}
-		if a.SiteID != input.SiteID {
-			return a, fmt.Errorf("%w：请为其他站点新建账号", domain.ErrConflict)
-		}
-		c, err = s.Repo.Credentials(ctx, id)
-		if err != nil {
-			return a, err
-		}
-	} else {
+	if id == "" {
 		id = domain.NewID()
-	}
-	c = c.Apply(input.Credentials)
-	if err = c.Validate(site); err != nil {
-		return a, err
+		input.Version = 0
+	} else if input.Version < 1 {
+		return a, domain.ErrConflict
 	}
 	a.ID = id
 	a.SiteID = input.SiteID
@@ -106,7 +85,7 @@ func (s *Service) SaveAccount(ctx context.Context, id string, input domain.Accou
 	a.Enabled = input.Enabled
 	a.Schedule = input.Schedule
 	a.Version = input.Version
-	saved, err := s.Repo.SaveAccount(ctx, a, c, time.Now().UTC())
+	saved, err := s.Repo.ApplyAccount(ctx, a, input.Credentials, time.Now().UTC())
 	if err == nil {
 		s.Engine.Notify()
 	}
@@ -230,7 +209,7 @@ func (s *Service) validateBackup(b *domain.Backup) error {
 		if a.Version < 1 {
 			a.Version = 1
 		}
-		if err := a.Schedule.Validate(); err != nil {
+		if err := a.Schedule.ValidateFor(site); err != nil {
 			return err
 		}
 		if err := entry.Credentials.Validate(site); err != nil {

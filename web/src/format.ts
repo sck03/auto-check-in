@@ -12,7 +12,7 @@ const timeFormatter = (full: boolean) =>
   })
 const shortTime = timeFormatter(false),
   fullTime = timeFormatter(true)
-const dayFormatter = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' })
+const amounts = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 6 })
 
 export function time(value: string | null | undefined, full = false) {
   if (!value) return '—'
@@ -20,18 +20,11 @@ export function time(value: string | null | undefined, full = false) {
 }
 export function quota(value: number | null | undefined, unit: string, ratio: number) {
   if (value == null || !ratio) return '未提供'
-  const amount = (value / ratio).toLocaleString('zh-CN', { maximumFractionDigits: 4 })
+  const amount = amounts.format(value / ratio)
   return unit === 'USD' ? '$' + amount : amount + ' ' + unit
 }
 export function scheduleLabel(schedule: Schedule) {
   return schedule.window_start + '–' + schedule.window_end
-}
-export function beijingDay() {
-  return dayFormatter.format(new Date())
-}
-export function today(value: string | null, day = beijingDay()) {
-  if (!value) return false
-  return dayFormatter.format(new Date(value)) === day
 }
 export const statusLabels: Record<string, string> = {
   ready: '待签到',

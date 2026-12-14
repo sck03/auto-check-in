@@ -89,7 +89,7 @@ func TestClaimSkipsAllSitesSharingAReservedOrigin(t *testing.T) {
 		} else if id == "b" {
 			siteID = "agentrouter"
 		}
-		if _, err := s.SaveAccount(ctx, domain.Account{ID: id, SiteID: siteID, Name: id, Enabled: true, Schedule: domain.DefaultSchedule()}, domain.Credentials{Method: "cookie"}, testNow); err != nil {
+		if _, err := s.SaveAccount(ctx, domain.Account{ID: id, SiteID: siteID, Name: id, Enabled: true, Schedule: domain.DefaultSchedule()}, domain.Credentials{Method: "linuxdo"}, testNow); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := s.Enqueue(ctx, id, "manual", testNow.Add(time.Duration(i)*time.Millisecond)); err != nil {

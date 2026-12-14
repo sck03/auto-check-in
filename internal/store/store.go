@@ -22,6 +22,17 @@ type Store struct {
 	db            *sql.DB
 	vault         *security.Vault
 	queueRevision atomic.Uint64
+	revision      atomic.Uint64
+}
+
+func (s *Store) Revision() uint64 { return s.revision.Load() }
+
+func (s *Store) commit(tx *sql.Tx) error {
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.revision.Add(1)
+	return nil
 }
 
 func (s *Store) QueueRevision() uint64 { return s.queueRevision.Load() }
@@ -53,10 +64,7 @@ func Open(path string, vault *security.Vault) (*Store, error) {
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(1)
 	s := &Store{db: db, vault: vault}
-	if err = s.initialize(); err == nil {
-		err = s.normalizeSites()
-	}
-	if err != nil {
+	if err = s.initialize(); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
@@ -112,6 +120,7 @@ func (s *Store) Sites(ctx context.Context) ([]domain.Site, error) {
 		if err = json.Unmarshal([]byte(raw), &site); err != nil {
 			return nil, err
 		}
+		site.BaseURL = domain.CanonicalOrigin(site.BaseURL)
 		sites = append(sites, site)
 	}
 	return sites, rows.Err()
@@ -123,6 +132,7 @@ func getSite(ctx context.Context, q queryer, id string) (domain.Site, error) {
 		return site, mapError(err)
 	}
 	err := json.Unmarshal([]byte(raw), &site)
+	site.BaseURL = domain.CanonicalOrigin(site.BaseURL)
 	return site, err
 }
 func (s *Store) Site(ctx context.Context, id string) (domain.Site, error) {
@@ -169,22 +179,13 @@ func (s *Store) SaveSite(ctx context.Context, site domain.Site) (domain.Site, er
 				return site, fmt.Errorf("%w：已有账号的站点不能更换地址、平台模板或签到方式", domain.ErrConflict)
 			}
 		}
-		if old.Transport != site.Transport && site.Transport == "http" {
-			var oauth bool
-			if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM accounts WHERE site_id=? AND json_extract(auth,'$.method') IN ('github','linuxdo'))`, site.ID).Scan(&oauth); err != nil {
-				return site, err
-			}
-			if oauth {
-				return site, fmt.Errorf("%w：此站点的 OAuth 账号需要浏览器执行方式", domain.ErrConflict)
-			}
-		}
 		site.Version++
 		_, err = tx.ExecContext(ctx, "UPDATE sites SET config=? WHERE id=?", jsonText(site), site.ID)
 	}
 	if err != nil {
 		return site, mapError(err)
 	}
-	return site, tx.Commit()
+	return site, s.commit(tx)
 }
 func (s *Store) DeleteSite(ctx context.Context, id string) error {
 	res, err := s.db.ExecContext(ctx, "DELETE FROM sites WHERE id=?", id)
@@ -195,6 +196,7 @@ func (s *Store) DeleteSite(ctx context.Context, id string) error {
 	if n == 0 {
 		return domain.ErrNotFound
 	}
+	s.revision.Add(1)
 	return nil
 }
 
@@ -228,5 +230,5 @@ func (s *Store) SaveSettings(ctx context.Context, v domain.Settings) (domain.Set
 	if _, err = tx.ExecContext(ctx, "UPDATE settings SET config=? WHERE id=1", jsonText(v)); err != nil {
 		return v, err
 	}
-	return v, tx.Commit()
+	return v, s.commit(tx)
 }

@@ -13,7 +13,11 @@ import (
 
 // Authenticated checks business identity, rather than trusting an HTTP success alone.
 func Authenticated(resp port.Response, expectedID string) bool {
-	id := transport.UserID(resp.Body)
+	return SiteAuthenticated(domain.Site{}, resp, expectedID)
+}
+
+func SiteAuthenticated(site domain.Site, resp port.Response, expectedID string) bool {
+	id := transport.SiteUserID(site, resp.Body)
 	return resp.Status >= 200 && resp.Status < 300 && id != "" && (expectedID == "" || id == expectedID)
 }
 
@@ -38,6 +42,9 @@ func sessionExpired(resp port.Response) bool {
 }
 
 func loginFailure(resp port.Response) *domain.Result {
+	return siteLoginFailure(domain.Site{}, resp)
+}
+func siteLoginFailure(site domain.Site, resp port.Response) *domain.Result {
 	if r := HTTPFailure(resp); r != nil {
 		return r
 	}
@@ -46,8 +53,14 @@ func loginFailure(resp port.Response) *domain.Result {
 		return &domain.Result{Status: domain.NeedsAttention, Message: "登录接口未返回有效 JSON，无法确认登录", Evidence: "login_unverified", HTTPStatus: resp.Status, Advice: "使用浏览器登录完成验证；若持续出现，请检查站点登录接口路径。"}
 	}
 	data := dataObject(payload)
-	if data["require_2fa"] == true || data["two_factor_required"] == true || data["requires_two_factor"] == true {
+	if data["requires_2fa"] == true || data["require_2fa"] == true || data["two_factor_required"] == true || data["requires_two_factor"] == true {
 		return &domain.Result{Status: domain.NeedsAttention, Message: "密码已提交，站点要求二次验证", Evidence: "two_factor_required", Advice: "点击浏览器登录，完成二次验证后保存会话。"}
+	}
+	if site.IsSub2API() {
+		if transport.SubLoginAccepted(resp.Body) || site.Transport == "browser" && transport.SiteUserID(site, resp.Body) != "" {
+			return nil
+		}
+		return &domain.Result{Status: domain.NeedsAttention, Message: "Sub2API 未确认登录，请在浏览器完成登录或验证", Evidence: "login_rejected", HTTPStatus: resp.Status}
 	}
 	if payload["success"] != true {
 		msg := message(payload)

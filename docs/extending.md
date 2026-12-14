@@ -22,9 +22,21 @@
 }
 ```
 
-这个片段说明关键字段；完整创建请求应以 `GET /api/v1/templates` 返回的 `site` 为基底。不需要改动调度和数据库。AnyRouter 自 1.0.11 起与普通 New API 共用 `/api/user/checkin` 状态查询及主动提交；AgentRouter 仍通过重新登录签到。新增同协议站点优先复用现有适配器，仅新增模板配置；只有不同协议才新增执行函数。
+完整创建请求以 `GET /api/v1/templates` 返回的 `site` 为基础。AnyRouter 与普通 New API 共用 `/api/user/checkin` 状态查询及主动提交。AgentRouter 通过重新登录签到。相同协议的其他站点可以直接使用通用模板。
 
 HTTP 模式使用独立 Cookie jar，生产入口通过 `transport.NewFactory` 共享有界连接池，退出时由 bootstrap 关闭。不要将凭据或 Cookie jar 放入共享 Transport。浏览器模式在当前账号的隔离上下文里执行同源请求；验证码和风控仍由站点决定。
+
+## Sub2API 协议表
+
+邮箱密码登录默认路径为 `/api/v1/auth/login`，用户信息路径为 `/api/v1/auth/me`。OAuth 账号使用隔离浏览器。`provider/sub2api.go` 依据 `adapter` 选定下列协议，禁止用一次失败作为切换协议再次提交的依据。
+
+| 适配器 | GET 状态 | POST 签到 | 今日状态字段 | 奖励字段 |
+| --- | --- | --- | --- | --- |
+| `sub_user` | `/api/v1/user/checkin` | `/api/v1/user/checkin` | `claimed_today` | `amount` |
+| `sub_redeem` | `/api/v1/redeem/checkin` | `/api/v1/redeem/checkin` | `checked_in` | `reward` |
+| `sub_pro` | `/api/v1/redeem/checkin/status` | `/api/v1/redeem/checkin` | `checked_in_today` | `reward_amount` |
+
+仅有奖励金额不足以证明签到完成。金额按六位小数换算为整数微单位，缺失与零分开处理。ArcaneAI 使用 `arcane` 和 `browser/embedded.go`，限定主站和内嵌页来源。点击前确认用户、页面及消费资格，回执缺失时不自动再次点击。
 
 ## 页面流程
 
@@ -36,7 +48,7 @@ HTTP 模式使用独立 Cookie jar，生产入口通过 `transport.NewFactory` �
 
 1. 在 `internal/provider` 增加适配函数，通过 `port.Session` 访问站点，返回 `domain.Result`。
 2. 在 `DefaultRegistry` 注册 `Adapter`，必要时设置 `RequiresFreshLogin`。注册表在启动后只读。
-3. 在站点类型校验和前端适配器类型中加入该类型，在 `internal/domain/templates.go` 登记模板 ID、名称、说明与默认配置。前端直接使用此目录显示名称，无需维护第二套标签；同一适配器可提供多个模板。涉及新的配置字段时同步更新 API 契约与备份版本策略。
+3. 在 `internal/domain/templates.go` 声明 `platform`、允许的 `methods`、`protocols`、可选 `earliest` 和默认站点。界面通过模板目录渲染选项。需要新字段或交互时同步更新领域校验、API 契约、前端类型、表单和备份策略。
 4. 添加协议契约测试及本地 fixture，不向真实账号发送测试请求。
 
 适配器不能直接读写 SQLite、操作托盘、发送界面事件或记录原始凭据。登录、会话、执行结果和进度写回由应用层统一编排。
@@ -78,6 +90,6 @@ HTTP 模式使用独立 Cookie jar，生产入口通过 `transport.NewFactory` �
 
 `Finish` / `FinishLogin` 对已经提交的终态幂等。应用层结果恢复只重新提交本地结束记录，不允许再次调用站点。不要按简单“运行时间过长”规则抢回尚在执行的任务，以免旧执行与重试同时产生站点副作用。
 
-`domain/limits.go` 集中维护创建、备份和 Retry-After 预算；变更容量策略时同步前端提示及契约测试。`store/schema.go` 管理事务建库和 v5 升级，`store/planning.go` 管理补签和冷却落点，API 与前端不得自行计算另一套重试截止。替换仓库必须在入队、领取及重排时保留 `Account.RetryNotBefore`。
+`domain/limits.go` 集中维护创建、备份和 Retry-After 预算。`store/schema.go` 负责事务建库和版本检查，`store/planning.go` 管理补签和冷却。替换仓库必须在入队、领取及重排时保留 `Account.RetryNotBefore`。队列筛选与调度使用 `Site.ForAccount` 决定实际执行方式，列表返回后端计算的 `execution`。
 
 若 `Claim` 会隐式取消过期队列并更新计划，应实现可选 `port.QueueRevisionSource`，只在相关事务提交后增加代次。执行器比较领取前后的代次并广播唤醒，避免计划已经提前到当日而调度器仍等待旧定时器。

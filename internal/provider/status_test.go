@@ -31,7 +31,9 @@ func TestStatusFailuresNeverSubmitCheckIn(t *testing.T) {
 		{"checked", `{"success":true,"data":{"checked_in":true}}`, domain.AlreadyDone, 200, 0},
 		{"modern checked", `{"success":true,"data":{"enabled":true,"stats":{"checked_in_today":true}}}`, domain.AlreadyDone, 200, 0},
 		{"disabled", `{"success":true,"data":{"enabled":false,"stats":{"checked_in_today":false}}}`, domain.NeedsAttention, 200, 0},
-		{"legacy GET", `{}`, domain.Succeeded, 405, 1},
+		{"missing endpoint", `{}`, domain.Failed, 404, 0},
+		{"GET unsupported", `{}`, domain.Failed, 405, 0},
+		{"conflicting status", `{"success":true,"data":{"checked_in":false,"stats":{"checked_in_today":true}}}`, domain.NeedsAttention, 200, 0},
 	} {
 		for _, adapter := range []string{"newapi", "anyrouter"} {
 			t.Run(adapter+"/"+tc.name, func(t *testing.T) {

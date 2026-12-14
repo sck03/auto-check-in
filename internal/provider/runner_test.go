@@ -89,8 +89,8 @@ func TestProviderRulesAndSessionReuse(t *testing.T) {
 
 func TestResetBoundary(t *testing.T) {
 	for _, adapter := range []string{"anyrouter", "agentrouter"} {
-		site := domain.Templates()[0].Site
-		site.Adapter = adapter
+		template, _ := domain.TemplateByID(adapter)
+		site := template.Site
 		runner := Runner{Now: func() time.Time { return afterReset().Add(-time.Hour - time.Nanosecond) }}
 		r, _ := runner.Execute(context.Background(), site, domain.Credentials{Method: "password"})
 		if r.Complete() || r.Evidence != "before_reset" || r.BlocksSchedule() {
