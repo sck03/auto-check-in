@@ -25,8 +25,7 @@ let alive = true,
   timer = 0,
   wheelTimer = 0,
   expiryTimer = 0,
-  wheelDelta = 0,
-  capturing = false
+  wheelDelta = 0
 let requestedFrame = false,
   activeUntil = 0,
   frameFailures = 0,
@@ -41,25 +40,31 @@ const queue = inputQueue(async (event) => {
   refreshSoon()
 })
 
+function previewActive() {
+  return alive && !busy.value && !props.info.native_window && document.visibilityState === 'visible'
+}
+function pausePreview() {
+  clearTimeout(timer)
+  frameController?.abort()
+}
 function refreshSoon() {
-  if (!alive || props.info.native_window) return
+  if (!previewActive()) return
   activeUntil = Date.now() + 1800
   clearTimeout(timer)
-  if (capturing) requestedFrame = true
+  if (frameController) requestedFrame = true
   else timer = window.setTimeout(capture, 30)
 }
 async function capture() {
-  if (!alive || capturing || props.info.native_window) return
-  if (document.visibilityState !== 'visible') return
-  capturing = true
+  if (frameController || !previewActive()) return
   requestedFrame = false
   frameController = new AbortController()
+  const signal = AbortSignal.any([lifetime.signal, frameController.signal])
   try {
     const data = await blob('/sessions/' + props.info.id + '/screenshot', 'GET', undefined, {
-      signal: AbortSignal.any([lifetime.signal, frameController.signal]),
+      signal,
       timeoutMs: 4000,
     })
-    if (!alive) return
+    if (signal.aborted) return
     const next = URL.createObjectURL(data)
     const decoded = new Image()
     decoded.src = next
@@ -69,7 +74,7 @@ async function capture() {
       URL.revokeObjectURL(next)
       throw e
     }
-    if (!alive) {
+    if (signal.aborted) {
       URL.revokeObjectURL(next)
       return
     }
@@ -79,13 +84,12 @@ async function capture() {
     frameFailures = 0
     frameError.value = ''
   } catch (e) {
-    if (alive && e instanceof ApiError && e.status === 404) expire()
-    else if (alive && !frameController.signal.aborted && ++frameFailures >= 3)
-      frameError.value = (e as Error).message
+    if (signal.aborted) return
+    if (e instanceof ApiError && e.status === 404) expire()
+    else if (++frameFailures >= 3) frameError.value = (e as Error).message
   } finally {
-    capturing = false
     frameController = undefined
-    if (alive && document.visibilityState === 'visible')
+    if (previewActive())
       timer = window.setTimeout(capture, requestedFrame ? 0 : Date.now() < activeUntil ? 200 : 1500)
   }
 }
@@ -183,6 +187,8 @@ async function save() {
   if (busy.value || inputFailed.value || !alive) return
   flushKeyboard()
   busy.value = true
+  // Saving closes the server session. A preview 404 can arrive before the save response.
+  pausePreview()
   error.value = ''
   try {
     await queue.drain()
@@ -192,12 +198,11 @@ async function save() {
     })
     if (alive) emit('saved')
   } catch (e) {
-    if (alive) {
-      if (e instanceof ApiError && e.status === 404) expire()
-      else error.value = (e as Error).message
-    }
-  } finally {
     busy.value = false
+    if (!alive) return
+    if (ended.value || (e instanceof ApiError && e.status === 404)) return expire()
+    error.value = (e as Error).message
+    refreshSoon()
   }
 }
 function stop() {
@@ -213,9 +218,8 @@ function expire() {
   stop()
 }
 function visibility() {
-  clearTimeout(timer)
   if (document.visibilityState === 'visible') refreshSoon()
-  else frameController?.abort()
+  else pausePreview()
 }
 async function close() {
   if (closing.value) return
@@ -231,7 +235,7 @@ async function close() {
 }
 onMounted(async () => {
   document.addEventListener('visibilitychange', visibility)
-  if (!props.info.native_window) void capture()
+  void capture()
   try {
     const meta = await request<Meta>('/meta', 'GET', undefined, {
       signal: lifetime.signal,
@@ -240,7 +244,14 @@ onMounted(async () => {
     // Compare server timestamps: a remote client's wall clock may be incorrect.
     const remaining = Date.parse(props.info.expires_at) - Date.parse(meta.server_time)
     if (alive && Number.isFinite(remaining))
-      expiryTimer = window.setTimeout(expire, Math.max(0, remaining))
+      expiryTimer = window.setTimeout(
+        () => {
+          // The server may already have accepted a save at the expiry boundary.
+          if (busy.value) ended.value = true
+          else expire()
+        },
+        Math.max(0, remaining),
+      )
   } catch {
     // The service remains authoritative; screenshot/input/save return 404 on expiry.
   }
@@ -277,11 +288,6 @@ onBeforeUnmount(() => {
     <div v-if="info.native_window" class="native-login">
       <Icon name="globe" :size="36" />
       <h3>独立登录窗口已打开</h3>
-      <p>选择 LinuxDo 或 GitHub 后，在授权页面完成登录和确认。</p>
-      <p class="field-help">
-        若真人验证反复出现，可取消后重新打开；也可在日常浏览器登录后，在账号编辑中填入本站 Cookie 和
-        API 用户 ID。AgentRouter 的每日重新登录仍需密码或 OAuth。
-      </p>
       <button
         class="button secondary"
         :disabled="busy || closing || ended"

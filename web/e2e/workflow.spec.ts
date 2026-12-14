@@ -1,4 +1,4 @@
-import { test, expect, type Page } from '@playwright/test'
+import { test, expect, type Page, type Route } from '@playwright/test'
 import { createServer } from 'node:http'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { mkdir, mkdtemp, readFile, writeFile, rm } from 'node:fs/promises'
@@ -471,6 +471,59 @@ test('人工浏览器登录并保存独立会话', async ({ page }) => {
   await page.getByRole('button', { name: '签到 login-user', exact: true }).click()
   await expect(page.getByText('已完成', { exact: true })).toBeVisible()
   expect(calls.get('login-user')).toBe(1)
+  expect(errors).toEqual([])
+})
+
+test('保存失败后恢复预览，重试时迟到的截图 404 不会取消保存', async ({ page }) => {
+  const account = await seedAccount('预览测试', false)
+  await pauseWorkspacePolling(page)
+  const meta = await api('/meta')
+  await page.route('**/api/v1/meta', (route) => route.fulfill({ json: meta }))
+  await page.route('**/api/v1/accounts/' + account.id + '/login', (route) =>
+    route.fulfill({
+      status: 201,
+      json: {
+        id: 'preview',
+        account_id: account.id,
+        width: 1200,
+        height: 800,
+        expires_at: new Date(Date.parse(meta.server_time) + 5000).toISOString(),
+      },
+    }),
+  )
+  const frames: Route[] = []
+  const saves: Route[] = []
+  await page.route('**/api/v1/sessions/preview/screenshot', (route) => {
+    frames.push(route)
+  })
+  await page.route('**/api/v1/sessions/preview/save', (route) => {
+    saves.push(route)
+  })
+  await page.getByRole('button', { name: '浏览器登录 预览测试' }).click()
+  await expect.poll(() => frames.length).toBe(1)
+  await frames[0].fulfill({ path: path.join(root, 'web/public/favicon.svg') })
+  await expect(page.getByAltText('独立登录浏览器，可点击页面进行操作')).toBeVisible()
+  const save = page.getByRole('button', { name: '保存会话', exact: true })
+  await save.click()
+  await expect.poll(() => saves.length).toBe(1)
+  await page.clock.runFor(1600)
+  expect(frames).toHaveLength(1)
+  await saves[0].fulfill({ status: 400, json: { error: { message: '请完成登录' } } })
+  await expect(page.getByRole('dialog').getByRole('alert')).toHaveText('请完成登录')
+  await page.clock.runFor(100)
+  await expect.poll(() => frames.length).toBe(2)
+
+  // The service closes the session before the save response reaches the client.
+  await save.click()
+  await expect.poll(() => saves.length).toBe(2)
+  await frames[1].fulfill({ status: 404 })
+  // Cross the local deadline while the server's acknowledgement is still in flight.
+  await page.clock.runFor(5001)
+  await expect(page.getByRole('button', { name: '验证并保存中…' })).toBeVisible()
+  expect(frames).toHaveLength(2)
+  await saves[1].fulfill({ status: 204 })
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await expect(page.getByText('会话已保存，可返回账号列表查看计划或手动签到')).toBeVisible()
   expect(errors).toEqual([])
 })
 

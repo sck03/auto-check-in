@@ -1198,10 +1198,6 @@ tbody tr:last-child td {
   padding: 24px 12px;
   text-align: center;
 }
-.native-login p {
-  color: var(--muted);
-  line-height: 1.8;
-}
 .browser-text-entry > label:first-child {
   flex: 1;
 }

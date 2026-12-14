@@ -19,11 +19,13 @@ flowchart TD
     Clock[持久调度循环] --> Engine[任务执行器]
     App --> Engine
     Engine --> Registry[适配器注册表]
-    Registry --> NewAPI[New API / AnyRouter]
+    Registry --> APIProtocol[New API / AnyRouter / Sub2API 接口签到]
     Registry --> Agent[AgentRouter 登录签到]
-    Registry --> Page[页面选择器签到]
-    NewAPI --> Session[会话接口]
+    Registry --> Mint[薄荷 API 抽奖]
+    Registry --> Page[网页按钮 / ArcaneAI 内嵌页面]
+    APIProtocol --> Session[会话接口]
     Agent --> Session
+    Mint --> Session
     Page --> Session
     Session --> HTTP[独立 HTTP Cookie jar]
     Session --> CDP[独立 Chromium 会话]
@@ -147,7 +149,7 @@ Windows 桌面人工登录使用临时配置目录中的独立可见浏览器窗
 
 Docker / 网页管理使用受鉴权保护的 JPEG 预览，可直接键入、粘贴，也保留文字输入栏。操作后立即刷新，交互期间短时加快刷新，空闲降低频率，隐藏界面停止采集；连续滚轮事件合并。截图最多等待两秒，输入最多五秒，保存验证最多十二秒。截图和输入分别执行；取消先中断浏览器操作，再清理会话，避免等待慢页面时所有按钮一同失去响应。
 
-尚未发送的相邻文字合并为一次输入，按键和点击保持顺序边界。网页隐藏时中止正在读取的截图，并停止截图定时器；会话结束或过期后停止刷新。客户端超时覆盖完整响应体。启动人工登录时先锁定账号，再读取凭据；启动请求断开时取消浏览器，启动成功后会话独立于原 HTTP 请求存活。
+尚未发送的相邻文字合并为一次输入，按键和点击保持顺序边界。网页隐藏或保存会话时中止截图并停止轮询。保存前等待输入队列完成，保存结果不受迟到的截图响应影响。验证失败且会话仍有效时恢复预览。客户端超时覆盖完整响应体。启动人工登录时先锁定账号，再读取凭据；启动请求断开时取消浏览器，启动成功后会话独立于原 HTTP 请求存活。
 
 浏览器驱动单独跟踪同一账号上下文中的新标签页，支持 OAuth 同页跳转、新窗口及关闭后的返回。共享进程中的其他账号页面不会被接管；可见窗口使用独立进程和配置目录。API 请求及 localStorage 读取选择配置站点所在页面，Cookie 始终从所属账号的浏览器上下文读取。
 
